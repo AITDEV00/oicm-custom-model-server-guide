@@ -230,3 +230,24 @@ benchmark-vibevoice-awq: ## Run RTF benchmark against a running vibevoice-asr co
 	@python3 vLLM-podman-vibevoice-awq-0.27.1-cu129-amd64/rtf_benchmark.py \
 	  --base-url http://localhost:8321 \
 	  --audio-dir /home/jyao/ADEO/vibevoice.cpp/audio --runs 3 --warmup 1
+
+# NVIDIA NIM base (nemotron-transcribe 1.0.0). Vendor model-loading semantics
+# are preserved: the served checkpoint comes from a read-only PVC-mounted NIM
+# workspace (NOT raw HuggingFace shards). Adapter rewrites OICM API :8080 onto
+# the vendor's :19000. Root filesystem is required read-only; uid:gid 10000.
+# GPU runtime is gated on a materialized FP8/H200 workspace (whole-GPU).
+build-nim-podman-nemotron-transcribe-1.0.0: # Build NVIDIA NIM nemotron-transcribe 1.0.0 (vendor base, uid 10000, read-only root)
+	@podman build --platform=linux/amd64 -t localhost/oicm/nim:nemotron-transcribe-1.0.0-amd64 -f NIM-podman-nemotron-transcribe-1.0.0-amd64/Dockerfile NIM-podman-nemotron-transcribe-1.0.0-amd64
+
+validate-nim-nemotron-transcribe: # Offline semantic guards for NIM 1.0.0 (no GPU, no network, no NIM boot)
+	@IMAGE=localhost/oicm/nim:nemotron-transcribe-1.0.0-amd64 NIM-podman-nemotron-transcribe-1.0.0-amd64/validate-rootless-local.sh
+
+# Active edge-only delta; its parent is the first validated OICM/workspace fix.
+build-nim-workspace-alias:
+	@podman build --pull=never -f NIM-podman-nemotron-transcribe-1.0.0-amd64/Dockerfile.workspace-fix -t localhost/oicm-nim:nemotron-transcribe-1.0.0-amd64 NIM-podman-nemotron-transcribe-1.0.0-amd64
+
+validate-nim-workspace-alias: build-nim-workspace-alias
+	@bash NIM-podman-nemotron-transcribe-1.0.0-amd64/tests/test-workspace-startup.sh localhost/oicm-nim:nemotron-transcribe-1.0.0-amd64
+
+verify-nim-workspace-alias:
+	@python3 NIM-podman-nemotron-transcribe-1.0.0-amd64/tests/verify-harbor-image.py

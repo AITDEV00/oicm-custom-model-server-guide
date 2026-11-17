@@ -1,0 +1,31 @@
+# Al Ain image relay: NVIDIA NIM nemotron-transcribe 1.0.0 (OICM derivative).
+# Run on oiadmin@10.34.104.99 from /home/oiadmin/hfs3-runs.
+# HFS3 streams the public HF archive -> Al Ain MinIO. No local copy is kept.
+# Credentials: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY only, from the
+# protected environment or the existing ~/.mc/config.json store. Never store
+# them in this file.
+#
+# This is an IMAGE ARCHIVE transport (a docker-archive tar), not model weights.
+#
+# Launch ONLY after explicit approval. The public HF repo needs no token on the
+# bastion. `insecure: true` concerns only the private-CA MinIO endpoint; HF TLS
+# stays verified.
+repo: maxJasper/nim-nemotron-transcribe-1.0.0-amd64
+# Immutable commit that contains the verified 29,125,396,480-byte archive
+# (SHA-256 9060a14bd995da1a0e6cc8b2ecd2ac94a792a32e53f2b541bd996ac1212d4249).
+revision: 0c7a0cb959d982c3c1095f525b3af12fd7d827a3
+bucket: oi-deployment-files
+prefix: runtime/nim-nemotron-transcribe-1.0.0-hf
+endpoint: https://minio-api.adeoaiengine.ecouncil.ae
+region: us-east-1
+insecure: true
+part_size: 16M
+workers: 24
+retries: 8
+verify: hash
+reverify: false
+adopt_orphans: true
+adopt_existing: true
+ready_marker: true
+journal: /home/oiadmin/hfs3-runs/nim-nemotron-transcribe-1.0.0.db
+gc_min_age_hours: 24

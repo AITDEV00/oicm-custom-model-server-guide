@@ -34,6 +34,37 @@ make build-sglang-podman-omni-dev
 make push-sglang-podman-omni-dev
 ```
 
+## Build Custom NVIDIA NIM ASR Model Server (Nemotron Transcribe)
+
+Vendor image `nvcr.io/nim/nvidia/nemotron-transcribe:1.0.0` is wrapped by a
+small streaming OICM edge. It listens on `:8080` (OICM contract), aliases
+`/health`, streams model-name mapping without buffering audio or engine
+responses, and forwards everything else to the native NIM on a loopback port.
+A live 768-way burst passed 768/768 distinct audio requests with no tracebacks
+or restarts. Add `--max-num-seqs`,
+`--kv-cache-memory-bytes`, `--tensor-parallel-size` etc. via `EXTRA_ARGS`;
+`MODEL_ID` is the OICM-visible identifier, NOT the native NIM checkpoint path
+(repeated backend `--model-dir`, `--served-model-name`, `--host`, `--port`
+and `--internal-port` are rejected by the launcher — they are NIM-owned).
+
+Vendor model-loading semantics are preserved: **the NIM workspace is a full,
+profile-matched, materialized artifact** (NVIDIA `prepare_cached_workspace`
+validation), not a raw HuggingFace shard directory. Place the workspace on a
+PVC as `nim-workspace/checkpoint/checksums.blake3` (plus the full tree) and
+mount it read-only. The image runs `USER 10000:10000` on a read-only root fs;
+`/tmp` is the only writable area (cache/journals/NIM tmpfs).
+
+```bash
+make build-nim-podman-nemotron-transcribe-1.0.0
+make validate-nim-nemotron-transcribe   # offline unit tests + cap-drop preflight
+```
+
+See [`NIM-podman-nemotron-transcribe-1.0.0-amd64/README.md`](NIM-podman-nemotron-transcribe-1.0.0-amd64/README.md)
+for PVC layout, FP8/H200 workspace preparation, and the explicit GPU
+validation status. The H200 path is the intended target; B300 (`nvfp4`) is
+possible but not the validated profile at this time. Container/model
+redistribution licenses are independent of this OICM adapter work.
+
 ## Versioned SGLang examples
 
 Each named version/variation is documented in its own directory. In particular,

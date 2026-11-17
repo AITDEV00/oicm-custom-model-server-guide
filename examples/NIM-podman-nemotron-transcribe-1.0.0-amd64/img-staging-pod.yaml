@@ -1,0 +1,39 @@
+# In-cluster staging pod for the S3 -> containerd -> Harbor image relay.
+# Proven on Al Ain for sglang-omni (45.7 GB) and sglang 0.5.23 (39.8 GB).
+#
+# privileged   - needs host containerd socket + /usr/bin/ctr from the pod netns.
+# nodeName     - pins to adeo-gpu-02 (largest free disk). Change if full.
+# /host mount  - host root gives /host/usr/bin/ctr, /host/tmp scratch, /host/run.
+#
+# Al Ain containerd socket: /run/containerd/containerd.sock (not /run/k3s/*).
+# Namespace `pause-push` is the privileged one (default rejects privileged pods).
+# Check this finite-lifetime pod is Running before any staged operation.
+# Never delete a model workload or its pod in order to stage an image.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: img-staging
+  namespace: pause-push
+  labels:
+    app: img-staging
+spec:
+  nodeName: adeo-gpu-02
+  hostNetwork: true
+  hostPID: true
+  restartPolicy: Never
+  tolerations:
+    - operator: Exists
+  containers:
+    - name: staging
+      image: registry.adeoaiengine.ecouncil.ae/submariner/nettest:0.24.0
+      command: ["sleep", "14400"]
+      securityContext:
+        privileged: true
+      volumeMounts:
+        - name: host
+          mountPath: /host
+  volumes:
+    - name: host
+      hostPath:
+        path: /
+        type: Directory

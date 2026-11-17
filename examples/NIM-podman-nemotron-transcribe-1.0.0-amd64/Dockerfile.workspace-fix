@@ -1,0 +1,15 @@
+# Small delta on the first validated OICM NIM workspace image.
+# All 83 original parent layers are retained byte-for-byte, so Harbor already has
+# every large NVIDIA runtime layer and needs only the small three new deltas.
+# The parent tag also has this image's own workspace delta; preserve its exact
+# ID in the delivery evidence rather than assuming the mutable tag is 83 layers.
+ARG OICM_NIM_PARENT=registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/mlops/mlops-serving/nim:nemotron-transcribe-1.0.0-amd64
+FROM ${OICM_NIM_PARENT}
+
+USER root
+COPY --chmod=0755 startup.sh /app/startup.sh
+COPY --chmod=0755 oicm_health_alias.py /app/oicm_health_alias.py
+# The old buffering/rewriting adapter is dead code in the parent; remove it so
+# nobody mistakes it for the live compat layer.
+RUN rm -f /app/oicm_nim_adapter.py
+USER 10000:10000

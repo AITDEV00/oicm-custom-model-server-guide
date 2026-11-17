@@ -17,6 +17,7 @@ commands.txt
 *launchlog.txt
 
 examples/SGLang-podman-v0.5.23-cu130-amd64/image-archive/
+examples/NIM-podman-nemotron-transcribe-1.0.0-amd64/image-archive/
 
 # Local malformed Fundorch placeholder; not a source/example file.
 examples/vLLM-fundorch/minir
