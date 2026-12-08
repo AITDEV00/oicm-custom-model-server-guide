@@ -13,7 +13,7 @@ fixes, no GLM-5.3-Flash #36507, no other main commits.
 | Backport commit | `f1eb59f54f` |
 
 Patch: `glm53-dcp-v0.5.19.patch` (= `git diff --binary v0.5.19..HEAD` from
-`/home/jyao/ADEO/mlops/sglang`, branch `backport/v0.5.19-glm53-dcp`).
+`/home/jyao/ADEO/mlops/thirdparty/sglang`, branch `backport/v0.5.19-glm53-dcp`).
 The Docker build applies this local file — it never downloads the PR.
 
 ## Manual resolutions made during the backport

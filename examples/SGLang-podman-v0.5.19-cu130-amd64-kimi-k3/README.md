@@ -55,7 +55,7 @@ sync removal (`f44a130`) · `#35412` decode checkpoint grid (`eac91ac3`;
 `#36317` HiCache auxiliary load-back ownership (`5263568`).
 
 Patch: `kimi-k3-v0.5.19.patch` (= `git diff --binary v0.5.19..HEAD` from
-`/home/jyao/ADEO/mlops/sglang`, branch `backport/v0.5.19-kimi-k3-free-segments`).
+`/home/jyao/ADEO/mlops/thirdparty/sglang`, branch `backport/v0.5.19-kimi-k3-free-segments`).
 The Docker build applies this local file — it never downloads the PR.
 
 ## Manual resolutions made during the backports
