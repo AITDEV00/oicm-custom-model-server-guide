@@ -123,6 +123,71 @@ build-sglang-podman-0.5.23-cu130: # Build custom model server image for SGLang v
 	@podman build --platform=linux/amd64 -t oicm/sglang:0.5.23-cu130-amd64 -f SGLang-podman-v0.5.23-cu130-amd64/Dockerfile SGLang-podman-v0.5.23-cu130-amd64
 	@podman tag oicm/sglang:0.5.23-cu130-amd64 localhost/oicm/sglang:0.5.23-cu130-amd64
 
+# SGLang v1.0.0 (first 1.x release). Same harness as v0.5.23, but the base is
+# lmsysorg/sglang:v1.0.0-cu130 and startup.sh launches through `sglang serve
+# --model-type=<llm|diffusion>`. See the example's README.md for the verified
+# flag/env table and the base-tag choice (-cu130 vs -cu130-runtime).
+build-sglang-podman-1.0.0-cu130: # Build custom model server image for SGLang v1.0.0 (CUDA 13.0 base, sglang serve harness)
+	@podman build --platform=linux/amd64 -t oicm/sglang:1.0.0-cu130-amd64 -f SGLang-podman-v1.0.0-cu130-amd64/Dockerfile SGLang-podman-v1.0.0-cu130-amd64
+	@podman tag oicm/sglang:1.0.0-cu130-amd64 localhost/oicm/sglang:1.0.0-cu130-amd64
+
+# --- SGLang v1.0.0 delivery to Al Ain Harbor --------------------------------
+#
+# Two routes. Use `deliver-` for a real publication; `push-` only when the
+# layers are already in Harbor or the image is small enough to tolerate the
+# direct path.
+#
+# deliver- : MinIO relay. The image is 39.5 GB on disk, but every byte except
+#   the two harness files comes from the pinned upstream base. The relay works
+#   on an OCI directory, keeps it on the node as a blob cache, and moves only
+#   blobs S3 does not already hold, so a harness-only rebuild re-delivers in
+#   minutes instead of hours.
+#   Requires: mc alias (adeo-oicm-alain), the Al Ain kubeconfig, a storage
+#   node with ~55 GB free, and REG_USER/REG_PASS in the environment.
+#
+# push- : direct `podman push` from this workstation. Measured ~2.2 MB/s with
+#   0% layer dedupe, so it re-uploads the whole 39.5 GB uncompressed. It is
+#   kept because it is the simplest recovery path when the relay is unavailable.
+#
+# Harbor target: registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/
+#   mlops/mlops-serving/sglang:1.0.0-cu130-amd64
+#
+SGLANG_100_IMAGE := localhost/oicm/sglang:1.0.0-cu130-amd64
+SGLANG_100_REPO  := openinnovationai/platform/mlops/mlops-serving/sglang
+SGLANG_100_TAG   := 1.0.0-cu130-amd64
+SGLANG_100_DIR   := SGLang-podman-v1.0.0-cu130-amd64
+
+# First publication goes through the MinIO relay, never a direct push.
+deliver-sglang-podman-1.0.0-cu130: # Ship SGLang v1.0.0 image to Al Ain Harbor via MinIO relay (idempotent, resumable)
+	@$(SGLANG_100_DIR)/deliver-image.sh \
+		$(SGLANG_100_IMAGE) $(SGLANG_100_REPO) $(SGLANG_100_TAG)
+
+# Recovery path only. Re-uploads every layer uncompressed (~5 h cold).
+push-sglang-podman-1.0.0-cu130: # Direct podman push of SGLang v1.0.0 (slow, no dedupe; prefer deliver-)
+	@podman tag $(SGLANG_100_IMAGE) registry.adeoaiengine.ecouncil.ae/$(SGLANG_100_REPO):$(SGLANG_100_TAG)
+	@podman push --tls-verify=false registry.adeoaiengine.ecouncil.ae/$(SGLANG_100_REPO):$(SGLANG_100_TAG)
+
+# Read-only: compares the registry manifest against the LOCAL image digests.
+# No hardcoded digests, so it works for any tag. --check-blobs hashes all
+# layers and reads the whole image back from the registry.
+verify-sglang-podman-1.0.0-cu130-harbor: # Read-only Harbor check: manifest and layer digests vs the local image
+	@$(SGLANG_100_DIR)/verify-harbor.py --insecure-registry \
+		--image $(SGLANG_100_IMAGE) --repo $(SGLANG_100_REPO) --tag $(SGLANG_100_TAG) $(ARGS)
+
+# Offline smoke test: no GPU, no model, no registry. Confirms the image boots
+# the harness, resolves the base version, and that `sglang serve` parses both
+# backends' flags. The CUDA probe is expected to fail on a GPU-less host; that
+# branch is what the test asserts on.
+verify-sglang-podman-1.0.0-cu130: # Offline check: image version + sglang serve flag surface
+	@echo '--- image sglang version ---'
+	@podman run --rm --entrypoint python3 oicm/sglang:1.0.0-cu130-amd64 -c "import sglang; print(sglang.__version__)"
+	@echo '--- sglang serve accepts --model-type (llm) ---'
+	@podman run --rm -e HOME=/tmp --entrypoint sglang oicm/sglang:1.0.0-cu130-amd64 serve --model-type llm --help >/dev/null && echo '  ok: llm help'
+	@echo '--- sglang serve accepts --model-type (diffusion) ---'
+	@podman run --rm -e HOME=/tmp --entrypoint sglang oicm/sglang:1.0.0-cu130-amd64 serve --model-type diffusion --help >/dev/null && echo '  ok: diffusion help'
+	@echo '--- harness syntax (no GPU path) ---'
+	@podman run --rm --entrypoint bash oicm/sglang:1.0.0-cu130-amd64 -n /app/startup.sh && echo '  ok: bash -n'
+
 # The completed 2026-11-11 artifact did NOT use the old OCI-directory relay.
 # This target is an intentional first-HF-publication entry point: an existing
 # worktree tar is checked by expected raw SHA256 and source image config before

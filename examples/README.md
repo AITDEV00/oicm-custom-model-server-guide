@@ -68,6 +68,14 @@ redistribution licenses are independent of this OICM adapter work.
 ## Versioned SGLang examples
 
 Each named version/variation is documented in its own directory. In particular,
+[v1.0.0 CUDA 13.0](SGLang-podman-v1.0.0-cu130-amd64/README.md) is the current
+release example. It keeps the same three-file harness as v0.5.23 and changes two
+things for 1.x: the base becomes `lmsysorg/sglang:v1.0.0-cu130`, and `startup.sh`
+launches through `sglang serve --model-type=<llm|diffusion>` instead of two
+separate entrypoints. Its README records the verified flag and env-var table,
+the base-tag choice between `-cu130` and `-cu130-runtime`, and the offline
+verification that was run before any build.
+
 [v0.5.23 CUDA 13.0](SGLang-podman-v0.5.23-cu130-amd64/README.md) separates
 non-root image build files (`Dockerfile`, `startup.sh`, `arg_normalizer.py`)
 from relay helpers under `scripts/` and declarative private-cluster configs.
@@ -79,6 +87,10 @@ context and retain their normal three input files; inspect each image's own
 
 ```bash
 # Run from this examples directory.
+make build-sglang-podman-1.0.0-cu130
+make -n verify-sglang-podman-1.0.0-cu130
+
+# Previous release, still supported.
 make build-sglang-podman-0.5.23-cu130
 make -n verify-sglang-podman-0.5.23-cu130
 ```

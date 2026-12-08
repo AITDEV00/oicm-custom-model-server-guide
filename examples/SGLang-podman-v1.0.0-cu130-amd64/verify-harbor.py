@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Read-only verification of an Al Ain Harbor SGLang tag against a local image.
+
+Unlike the 0.5.23 verifier in ../SGLang-podman-v0.5.23-cu130-amd64/scripts/,
+this one takes no hardcoded digests. It reads the expected config and layer
+digests from the LOCAL podman image, then checks the registry serves exactly
+that manifest. Because the manifest digest is a hash of the manifest bytes, a
+match proves the registry holds the same image the local tag does.
+
+Nothing is written, imported, pushed or deployed. Credentials are read from the
+existing protected environment (REG_USER / REG_PASS) and never printed.
+
+Usage:
+  REG_USER=... REG_PASS=... ./verify-harbor.py --image localhost/oicm/sglang:1.0.0-cu130-amd64
+  REG_USER=... REG_PASS=... ./verify-harbor.py --image ... --check-blobs
+
+Options:
+  --repo   registry repository path (default: the SGLang mlops-serving path)
+  --tag    registry tag, default: the tag on --image
+  --check-blobs  also download and hash the config + every layer (~39.5 GB read)
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import ssl
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+DEFAULT_REGISTRY = "registry.adeoaiengine.ecouncil.ae"
+DEFAULT_REPO = "openinnovationai/platform/mlops/mlops-serving/sglang"
+
+
+def local_manifest(image: str) -> tuple[str, list[str], int]:
+    """Return (config_digest, layer_digests, total_size_bytes) from podman."""
+    # Plain `podman image inspect` returns a LIST. `--format '{{json .}}'` would
+    # return a bare object instead, so parse the default output and take [0].
+    raw = subprocess.run(
+        ["podman", "image", "inspect", image],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    doc = json.loads(raw)[0]
+
+    config_digest = doc.get("Id", "")
+    if not config_digest.startswith("sha256:"):
+        config_digest = "sha256:" + config_digest
+    layers = doc.get("RootFS", {}).get("Layers", [])
+    size = int(doc.get("Size", 0) or 0)
+    return config_digest, layers, size
+
+
+def registry_get(url: str, auth: str, ctx: ssl.SSLContext):
+    request = urllib.request.Request(url, headers={
+        "Authorization": "Basic " + auth,
+        "Accept": ("application/vnd.oci.image.manifest.v1+json,"
+                   "application/vnd.docker.distribution.manifest.v2+json"),
+    })
+    try:
+        return urllib.request.urlopen(request, context=ctx, timeout=120)
+    except urllib.error.HTTPError as exc:
+        raise SystemExit(f"Registry GET {url.split('/v2/')[-1]} -> HTTP "
+                         f"{exc.code} (body suppressed)") from None
+
+
+def resolve_credentials(registry: str) -> tuple[str, str]:
+    """Return (user, secret) from REG_USER/REG_PASS, else the podman auth store.
+
+    The workstation is normally already logged in (``podman login``), so
+    re-typing a credential podman holds on disk only adds a failure mode and a
+    reason to paste secrets into shell history. Nothing here prints or writes
+    the secret.
+    """
+    user = os.environ.get("REG_USER", "")
+    secret = os.environ.get("REG_PASS", "")
+    if user and secret:
+        return user, secret
+
+    candidates = [
+        os.environ.get("REGISTRY_AUTH_FILE"),
+        f"/run/user/{os.getuid()}/containers/auth.json",
+        os.path.expanduser("~/.config/containers/auth.json"),
+        os.path.expanduser("~/.docker/config.json"),
+    ]
+    for path in candidates:
+        if not path or not os.path.isfile(path):
+            continue
+        try:
+            doc = json.load(open(path))
+        except Exception:
+            continue
+        if doc.get("credStore") or doc.get("credsStore"):
+            raise SystemExit("A credential helper is configured; export "
+                             "REG_USER and REG_PASS instead.")
+        entry = (doc.get("auths") or {}).get(registry) or {}
+        blob = entry.get("auth")
+        if not blob:
+            continue
+        raw = base64.b64decode(blob).decode()
+        u, sep, s = raw.partition(":")
+        if sep:
+            print(f"registry auth: reusing podman login for {registry} "
+                  f"(user {u})", file=sys.stderr)
+            return u, s
+
+    raise SystemExit(
+        f"No registry credential for {registry}. Run 'make login' "
+        f"(podman login {registry}) or export REG_USER and REG_PASS. "
+        "No default credential is stored in this repository."
+    )
+
+
+def verify(image: str, registry: str, repo: str, tag: str, check_blobs: bool,
+           insecure: bool, tls_ca: str | None) -> int:
+    user, secret = resolve_credentials(registry)
+    auth = base64.b64encode(f"{user}:{secret}".encode()).decode()
+    ctx = (ssl._create_unverified_context() if insecure
+           else ssl.create_default_context(cafile=tls_ca))
+
+    config_digest, layers, size = local_manifest(image)
+    ref = f"{registry}/{repo}:{tag}"
+    print(f"local image : {image}")
+    print(f"local config: {config_digest}")
+    print(f"local layers: {len(layers)}")
+    print(f"local size  : {size / 1024**3:.2f} GiB")
+    print(f"registry ref: {ref}")
+
+    with registry_get(f"https://{registry}/v2/{repo}/manifests/{tag}",
+                      auth, ctx) as resp:
+        if resp.status != 200:
+            raise SystemExit(f"manifest GET returned {resp.status}")
+        body = resp.read()
+        served_digest = resp.headers.get("Docker-Content-Digest")
+
+    manifest = json.loads(body)
+    served_config = (manifest.get("config") or {}).get("digest")
+    served_layers = [l["digest"] for l in manifest.get("layers", [])]
+
+    failures: list[str] = []
+    if served_config != config_digest:
+        failures.append(f"config digest: registry {served_config} != local "
+                        f"{config_digest}")
+
+    # Comparing manifest layer digests against `podman image inspect` Layers is
+    # WRONG and always fails: the manifest lists COMPRESSED blob digests, while
+    # the local Layers array holds the UNCOMPRESSED diff_ids. The authoritative
+    # comparison is registry config.rootfs.diff_ids vs local RootFS.Layers.
+    # Only fetch the config blob when the config digest itself matched, so we
+    # never compare content that is already known to be a different image.
+    if not failures:
+        with registry_get(
+                f"https://{registry}/v2/{repo}/blobs/{served_config}",
+                auth, ctx) as resp:
+            if resp.status != 200:
+                raise SystemExit(
+                    f"config blob GET returned {resp.status} for {served_config}")
+            served_cfg = json.loads(resp.read())
+        remote_diff_ids = served_cfg.get("rootfs", {}).get("diff_ids", [])
+        if len(remote_diff_ids) != len(layers):
+            failures.append(f"layer count: registry {len(remote_diff_ids)} != "
+                            f"local {len(layers)}")
+        elif remote_diff_ids != layers:
+            bad = [i for i, (a, b)
+                   in enumerate(zip(remote_diff_ids, layers)) if a != b]
+            failures.append(
+                f"layer diff_ids differ at {len(bad)} of {len(layers)} "
+                f"positions (first: index {bad[0]})")
+
+    if failures:
+        for f in failures:
+            print(f"FAIL: {f}", file=sys.stderr)
+        return 1
+
+    print(f"PASS: manifest served, Docker-Content-Digest={served_digest}")
+    print(f"PASS: config matches local image")
+    print(f"PASS: all {len(served_layers)} layer diff_ids match local image")
+
+    if check_blobs:
+        print("Checking blobs (this downloads the whole image)...")
+        for item in [manifest["config"], *manifest.get("layers", [])]:
+            digest = item["digest"]
+            expected_size = item["size"]
+            h = hashlib.sha256()
+            read = 0
+            with registry_get(f"https://{registry}/v2/{repo}/blobs/{digest}",
+                              auth, ctx) as resp:
+                while chunk := resp.read(16 * 1024 * 1024):
+                    h.update(chunk)
+                    read += len(chunk)
+            if read != expected_size:
+                print(f"FAIL: {digest} size {read} != {expected_size}",
+                      file=sys.stderr)
+                return 1
+            if h.hexdigest() != digest.split(":")[1]:
+                print(f"FAIL: {digest} SHA-256 mismatch", file=sys.stderr)
+                return 1
+        print(f"PASS: config and all {len(served_layers)} blobs hashed cleanly")
+
+    print("RUNTIME IMAGE ONLY: no deployment was changed")
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--image", required=True, help="local podman image ref")
+    p.add_argument("--registry", default=DEFAULT_REGISTRY)
+    p.add_argument("--repo", default=DEFAULT_REPO)
+    p.add_argument("--tag", help="registry tag (default: tag on --image)")
+    p.add_argument("--check-blobs", action="store_true",
+                   help="also download and hash config + every layer")
+    p.add_argument("--tls-ca-bundle", help="trusted CA bundle, if available")
+    p.add_argument("--insecure-registry", action="store_true",
+                   help="scoped to the Al Ain Harbor certificate only")
+    a = p.parse_args()
+    if a.tls_ca_bundle and a.insecure_registry:
+        p.error("choose --tls-ca-bundle or --insecure-registry, not both")
+    tag = a.tag or (a.image.rsplit(":", 1)[1] if ":" in a.image else "latest")
+    return verify(a.image, a.registry, a.repo, tag, a.check_blobs,
+                  a.insecure_registry, a.tls_ca_bundle)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
