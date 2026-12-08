@@ -1,0 +1,20 @@
+--- a/vllm/model_executor/layers/fused_moe/experts/trtllm_bf16_moe.py
++++ b/vllm/model_executor/layers/fused_moe/experts/trtllm_bf16_moe.py
+@@ -53,6 +53,17 @@
+         activation_key: QuantKey | None,
+         activation_format: mk.FusedMoEActivationFormat,
+     ) -> tuple[bool, str | None]:
++        # The TRTLLM-Gen BF16 kernels (and the block-layout weight shuffle in
++        # convert_moe_weights_to_flashinfer_trtllm_block_layout) only accept
++        # bfloat16. Reject other dtypes here so the oracle falls back to the
++        # next backend instead of failing after weight loading with
++        # "Unquantized Moe Backend FlashInfer TRTLLM requires bfloat16 weights"
++        # (seen with --dtype float16 on B300).
++        if moe_config.in_dtype != torch.bfloat16:
++            return False, (
++                "FlashInfer TRTLLM BF16 MoE kernels require bfloat16 "
++                f"activations and weights, but got {moe_config.in_dtype}"
++            )
+         supported, reason = mk.FusedMoEExperts.is_supported_config(
+             cls,
+             moe_config,

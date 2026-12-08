@@ -1,0 +1,3 @@
+# Real credentials live in each engine folder's `.env`. Only `example.env` is tracked.
+.env
+*/.env

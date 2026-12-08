@@ -1,0 +1,13 @@
+--- a/vllm/tool_parsers/__init__.py
++++ b/vllm/tool_parsers/__init__.py
+@@ -134,6 +134,10 @@
+         "k2_horizon_tool_parser",
+         "K2HorizonToolParser",
+     ),
++    "multi_format": (
++        "multi_format_tool_parser",
++        "MultiFormatToolParser",
++    ),
+     "llama3_json": (
+         "llama_tool_parser",
+         "Llama3JsonToolParser",

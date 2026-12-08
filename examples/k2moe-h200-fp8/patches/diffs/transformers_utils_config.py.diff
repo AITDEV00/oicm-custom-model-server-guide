@@ -1,0 +1,11 @@
+--- a/vllm/transformers_utils/config.py
++++ b/vllm/transformers_utils/config.py
+@@ -149,6 +149,8 @@
+     muse_spark_audio="MuseSparkAudioConfig",
+     muse_spark="MuseSparkConfig",
+     kimi_k3="KimiK3Config",
++    k2_horizon="K2HorizonConfig",  # vLLM-side class, also normalises legacy "xllm" configs
++    xllm="K2HorizonConfig",  # Pre-release K2-Horizon checkpoints (transformers<5 schema)
+     RefinedWeb="RWConfig",  # For tiiuae/falcon-40b(-instruct)
+     RefinedWebModel="RWConfig",  # For tiiuae/falcon-7b(-instruct)
+     midashenglm="MiDashengLMConfig",

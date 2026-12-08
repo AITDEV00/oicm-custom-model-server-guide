@@ -99,6 +99,29 @@ Use `-n` for a dry-run; make without `-n` calls the corresponding image or
 transfer workflow. Registry verification stays read-only and no model workload
 is changed by the published SGLang relay documentation.
 
+## k2moe FP8 vLLM image (H200 / CUDA 13)
+
+[`k2moe-h200-fp8/`](k2moe-h200-fp8/README.md) holds the sources for an Enroot
+squashfs image serving the block-FP8 `k2moe375B` checkpoint on one 8x H200 node
+from `vllm/vllm-openai:v0.33.0`. It carries a reviewable vLLM patch set
+(`patches/vllm/*` with diffs), a bundled `serve.sh` tuned for FP8 expert
+parallelism, and unit tests that run without a GPU.
+
+Only sources are tracked. The 7.53 GB `.sqsh` artifact lives on Hugging Face and
+is verified against the tracked `SHA256SUMS`; there is no `.sqsh` in the repo.
+
+## Nemotron Transcribe NIM Kubernetes starter
+
+[`nemotron-nim-kubernetes/`](nemotron-nim-kubernetes/README.md) is a kustomize
+scaffold (Dockerfile, base and persistent overlays, inspection scripts) for
+running the vendor `nvcr.io/nim/nvidia/nemotron-transcribe:1.0.0` image under
+the OICM non-root contract (`10000:10000`, read-only root, writable `/tmp`).
+
+It is an explicitly **unvalidated starting point**: NVIDIA documents this image
+as `1000:1000`, and the `NIM_WRITABLE_ROOT` variable is documented for a
+different product. Complements the streaming OICM adapter in
+[`NIM-podman-nemotron-transcribe-1.0.0-amd64/`](NIM-podman-nemotron-transcribe-1.0.0-amd64/README.md).
+
 ## Getting Help
 
 ```bash 

@@ -1,0 +1,182 @@
+{
+  "server_arguments": [
+    {
+      "name": "max_num_seqs",
+      "label": "max-num-seqs",
+      "required": false,
+      "type": "number",
+      "format": "integer",
+      "category": "capacity_and_limits",
+      "desc": "Maximum number of sequences processed concurrently. The NIM fp8/low profile presets this (128 lanes); overriding it changes VRAM reservations and should be measurement-driven.",
+      "default": 128,
+      "min": 1
+    },
+    {
+      "name": "max_model_len",
+      "label": "max-model-len",
+      "required": false,
+      "type": "number",
+      "format": "integer",
+      "category": "capacity_and_limits",
+      "desc": "Maximum context length. Prompt tokens and generated tokens must fit, and any excess causes an error. Raising it costs KV cache memory.",
+      "default": 4096,
+      "min": 1
+    },
+    {
+      "name": "max_num_batched_tokens",
+      "label": "max-num-batched-tokens",
+      "required": false,
+      "type": "number",
+      "format": "integer",
+      "category": "performance",
+      "desc": "Maximum number of tokens batched in one iteration. Larger values improve throughput at the cost of latency.",
+      "default": 8192,
+      "min": 1
+    },
+    {
+      "name": "max_output_tokens",
+      "label": "max-output-tokens",
+      "required": false,
+      "type": "number",
+      "format": "integer",
+      "category": "capacity_and_limits",
+      "desc": "Upper bound on tokens generated per request.",
+      "min": 1
+    },
+    {
+      "name": "gpu_memory_utilization",
+      "label": "gpu-memory-utilization",
+      "required": false,
+      "type": "number",
+      "format": "float",
+      "category": "performance",
+      "desc": "Fraction of GPU memory reserved for the engine. The NIM allocates most VRAM at startup; lowering this below the profile's requirement makes startup fail rather than degrade gracefully.",
+      "default": 0.9,
+      "min": 0.0,
+      "max": 1.0
+    },
+    {
+      "name": "kv_cache_memory_bytes",
+      "label": "kv-cache-memory-bytes",
+      "required": false,
+      "type": "string",
+      "category": "capacity_and_limits",
+      "desc": "Explicit KV cache size in bytes. Overrides the fraction derived from gpu-memory-utilization.",
+      "default": ""
+    },
+    {
+      "name": "tensor_parallel_size",
+      "label": "tensor-parallel-size",
+      "required": false,
+      "type": "number",
+      "format": "integer",
+      "category": "performance",
+      "desc": "Number of GPUs across which to split the model. This engine is a single whole-H200 profile, so this must stay 1.",
+      "default": 1,
+      "min": 1
+    },
+    {
+      "name": "pipeline_parallel_size",
+      "label": "pipeline-parallel-size",
+      "required": false,
+      "type": "number",
+      "format": "integer",
+      "category": "performance",
+      "desc": "Pipeline stages. Must be 1: a value greater than 1 is incompatible with the profile's multi-token-prediction heads and is rejected by the image entrypoint.",
+      "default": 1,
+      "min": 1
+    },
+    {
+      "name": "enable_chunked_prefill",
+      "label": "enable-chunked-prefill",
+      "required": false,
+      "type": "boolean",
+      "category": "performance",
+      "desc": "Split long prompts into chunks so other requests can interleave. Improves tail latency for long audio.",
+      "default": true
+    },
+    {
+      "name": "enforce_eager",
+      "label": "enforce-eager",
+      "required": false,
+      "type": "boolean",
+      "category": "performance",
+      "desc": "Disable CUDA graphs. Slower but uses much less memory and starts faster. Useful for triage, not for production throughput.",
+      "default": false
+    },
+    {
+      "name": "startup_timeout_seconds",
+      "label": "startup-timeout-seconds",
+      "required": false,
+      "type": "number",
+      "format": "integer",
+      "category": "other",
+      "desc": "How long the NIM waits for the backend to become ready before aborting. Too low turns a slow first boot into a crashloop.",
+      "default": 1800,
+      "min": 60
+    },
+    {
+      "name": "disable_log_requests",
+      "label": "disable-log-requests",
+      "required": false,
+      "type": "boolean",
+      "category": "other",
+      "desc": "Disable per-request logging. Recommended: transcript content should not be written to pod logs.",
+      "default": true
+    }
+  ],
+  "inference_arguments": [
+    {
+      "inference_task": "Automatic Speech Recognition",
+      "arguments": [
+        {
+          "name": "language",
+          "label": "language",
+          "required": false,
+          "type": "string",
+          "desc": "Language of the audio (for example 'en' or 'ar'). Omit to let the model auto-detect. This is per-request; there is no deployment-side default."
+        },
+        {
+          "name": "temperature",
+          "label": "temperature",
+          "required": false,
+          "default": 0.0,
+          "type": "number",
+          "format": "float",
+          "min": 0.0,
+          "max": 1.0,
+          "desc": "Sampling temperature for decoding. 0 gives deterministic transcription, which is what you want for evaluation and for reproducible output."
+        },
+        {
+          "name": "prompt",
+          "label": "prompt",
+          "required": false,
+          "type": "string",
+          "desc": "Optional text to bias transcription, for example domain terms or proper nouns."
+        },
+        {
+          "name": "response_format",
+          "label": "response_format",
+          "required": false,
+          "type": "string",
+          "desc": "Response shape: json, text, verbose_json, or srt.",
+          "default": "json",
+          "options": ["json", "text", "verbose_json", "srt"]
+        }
+      ]
+    }
+  ],
+  "tasks_base_url": [
+    {
+      "inference_task": "Automatic Speech Recognition",
+      "base_url": "/v1/audio/transcriptions"
+    }
+  ],
+  "lora_config": "",
+  "lora_modules_separator": "",
+  "supported_auto_scaling_metrics": [
+    "ml_model_concurrent_requests",
+    "num_of_requests_waiting_in_queue"
+  ],
+  "supported_models_architectures": []
+}

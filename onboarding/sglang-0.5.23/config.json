@@ -1,0 +1,298 @@
+{
+  "server_arguments": [
+    {
+      "name": "model_path",
+      "label": "model-path",
+      "required": true,
+      "type": "string",
+      "category": "model",
+      "desc": "Path to the model weights directory or Hugging Face model repo id."
+    },
+    {
+      "name": "served_model_name",
+      "label": "served-model-name",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "Override the model name returned by /v1/models. Must match the requested model name."
+    },
+    {
+      "name": "tokenizer_path",
+      "label": "tokenizer-path",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "Path to the tokenizer. Defaults to --model-path."
+    },
+    {
+      "name": "context_length",
+      "label": "context-length",
+      "required": false,
+      "type": "number",
+      "category": "model",
+      "desc": "The maximum context length of the model. Overrides the model config value."
+    },
+    {
+      "name": "dtype",
+      "label": "dtype",
+      "required": false,
+      "type": "string",
+      "default": "auto",
+      "category": "model",
+      "options": ["auto", "half", "float16", "bfloat16", "float", "float32"],
+      "desc": "Data type for model weights and activations."
+    },
+    {
+      "name": "quantization",
+      "label": "quantization",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "options": ["awq", "fp8", "gptq", "w8a8_int8", "w8a8_fp8", "modelopt", "modelopt_fp4", "gguf"],
+      "desc": "Quantization method. Auto-detected from the model config when omitted."
+    },
+    {
+      "name": "kv_cache_dtype",
+      "label": "kv-cache-dtype",
+      "required": false,
+      "type": "string",
+      "default": "auto",
+      "category": "model",
+      "options": ["auto", "fp8_e5m2", "fp8_e4m3"],
+      "desc": "Data type of the KV cache. Use a fp8 type to halve KV cache memory."
+    },
+    {
+      "name": "trust_remote_code",
+      "label": "trust-remote-code",
+      "required": false,
+      "type": "boolean",
+      "default": false,
+      "category": "model",
+      "desc": "Trust remote code from Hugging Face when loading custom model architectures."
+    },
+    {
+      "name": "tensor_parallel_size",
+      "label": "tp-size",
+      "required": false,
+      "type": "number",
+      "default": 1,
+      "category": "parallel",
+      "desc": "Tensor-parallel size (number of GPUs to shard each model layer across). Alias --tensor-parallel-size."
+    },
+    {
+      "name": "pipeline_parallel_size",
+      "label": "pp-size",
+      "required": false,
+      "type": "number",
+      "default": 1,
+      "category": "parallel",
+      "desc": "Pipeline-parallel size (number of pipeline stages). Alias --pipeline-parallel-size."
+    },
+    {
+      "name": "data_parallel_size",
+      "label": "dp-size",
+      "required": false,
+      "type": "number",
+      "default": 1,
+      "category": "parallel",
+      "desc": "Data-parallel size. Alias --data-parallel-size."
+    },
+    {
+      "name": "expert_parallel_size",
+      "label": "ep-size",
+      "required": false,
+      "type": "number",
+      "default": 1,
+      "category": "parallel",
+      "desc": "Expert-parallel size for MoE models. Alias --expert-parallel-size."
+    },
+    {
+      "name": "enable_expert_parallel",
+      "label": "enable-ep",
+      "required": false,
+      "type": "boolean",
+      "default": false,
+      "category": "parallel",
+      "desc": "Enable expert parallelism for MoE models."
+    },
+    {
+      "name": "mem_fraction_static",
+      "label": "mem-fraction-static",
+      "required": false,
+      "type": "number",
+      "category": "memory",
+      "desc": "Fraction of GPU memory to reserve for the model weights and KV cache (0.0-1.0)."
+    },
+    {
+      "name": "max_total_tokens",
+      "label": "max-total-tokens",
+      "required": false,
+      "type": "number",
+      "category": "memory",
+      "desc": "Hard cap on the total number of tokens in the KV cache pool."
+    },
+    {
+      "name": "max_running_requests",
+      "label": "max-running-requests",
+      "required": false,
+      "type": "number",
+      "category": "memory",
+      "desc": "Maximum number of concurrent requests allowed in the running batch."
+    },
+    {
+      "name": "max_prefill_tokens",
+      "label": "max-prefill-tokens",
+      "required": false,
+      "type": "number",
+      "category": "memory",
+      "desc": "Maximum number of tokens per prefill batch chunk."
+    },
+    {
+      "name": "chunked_prefill_size",
+      "label": "chunked-prefill-size",
+      "required": false,
+      "type": "number",
+      "category": "memory",
+      "desc": "Size of each chunk for chunked prefill. -1 disables chunked prefill."
+    },
+    {
+      "name": "enable_metrics",
+      "label": "enable-metrics",
+      "required": false,
+      "type": "boolean",
+      "default": true,
+      "category": "other",
+      "desc": "Enable Prometheus metrics endpoint."
+    },
+    {
+      "name": "reasoning_parser",
+      "label": "reasoning-parser",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "The parser to use to separate reasoning output from the final answer."
+    },
+    {
+      "name": "tool_call_parser",
+      "label": "tool-call-parser",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "The parser to use for function/tool calling output."
+    },
+    {
+      "name": "chat_template",
+      "label": "chat-template",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "A chat template (Jinja string or file path) overriding the model's default."
+    },
+    {
+      "name": "json_model_override_args",
+      "label": "json-model-override-args",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "A JSON dict of config attributes to override the model config defaults (e.g. {\"num_key_value_heads\": \"4\"})."
+    },
+    {
+      "name": "disable_radix_cache",
+      "label": "disable-radix-cache",
+      "required": false,
+      "type": "boolean",
+      "default": false,
+      "category": "other",
+      "desc": "Disable the RadixAttention prefix cache."
+    },
+    {
+      "name": "schedule_policy",
+      "label": "schedule-policy",
+      "required": false,
+      "type": "string",
+      "default": "fcfs",
+      "category": "other",
+      "options": ["lpm", "random", "fcfs", "dfs-weight"],
+      "desc": "Request scheduling policy."
+    },
+    {
+      "name": "enable_lora",
+      "label": "enable-lora",
+      "required": false,
+      "type": "boolean",
+      "default": false,
+      "category": "other",
+      "desc": "Enable LoRA adapter serving."
+    },
+    {
+      "name": "speculative_algorithm",
+      "label": "speculative-algorithm",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "options": ["EAGLE", "EAGLE3", "NEXTN", "STANDALONE"],
+      "desc": "Speculative decoding algorithm."
+    },
+    {
+      "name": "speculative_draft_model_path",
+      "label": "speculative-draft-model-path",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "Path to the draft model for speculative decoding."
+    },
+    {
+      "name": "speculative_num_steps",
+      "label": "speculative-num-steps",
+      "required": false,
+      "type": "number",
+      "category": "model",
+      "desc": "Number of speculative decoding steps."
+    },
+    {
+      "name": "speculative_num_draft_tokens",
+      "label": "speculative-num-draft-tokens",
+      "required": false,
+      "type": "number",
+      "category": "model",
+      "desc": "Number of tokens to draft per speculative step."
+    }
+  ],
+  "inference_arguments": [
+    {
+      "inference_task": "Text Generation",
+      "arguments": [
+        {"name": "temperature", "label": "temperature", "required": false, "default": 0.7, "min": 0, "max": 2, "type": "number", "format": "float", "desc": "What sampling temperature to use, between 0 and 2."},
+        {"name": "top_p", "label": "top_p", "required": false, "default": 0.9, "type": "number", "format": "float", "min": 0.01, "max": 1, "desc": "Nucleus sampling probability mass."},
+        {"name": "top_k", "label": "top_k", "required": false, "default": -1, "type": "number", "format": "integer", "desc": "Keep only the top-k tokens; -1 disables."},
+        {"name": "max_tokens", "label": "max_tokens", "required": false, "default": 256, "min": 1, "type": "number", "format": "integer", "desc": "The maximum number of tokens to generate in the chat completion."},
+        {"name": "min_tokens", "label": "min_tokens", "required": false, "default": 0, "min": 0, "type": "number", "format": "integer", "desc": "The minimum number of tokens to generate in the chat completion."},
+        {"name": "stop", "label": "stop_sequences", "required": false, "default": [], "type": "list", "desc": "Up to 4 sequences where the API will stop generating further tokens."},
+        {"name": "presence_penalty", "label": "presence_penalty", "required": false, "default": 0.0, "type": "number", "format": "float", "min": -2.0, "max": 2.0, "desc": "Number between -2.0 and 2.0. Positive values penalize new tokens based on whether they appear in the text so far."},
+        {"name": "frequency_penalty", "label": "frequency_penalty", "required": false, "default": 0.0, "type": "number", "format": "float", "min": -2.0, "max": 2.0, "desc": "Number between -2.0 and 2.0. Positive values penalize new tokens based on their existing frequency in the text so far."},
+        {"name": "repetition_penalty", "label": "repetition_penalty", "required": false, "default": 1.0, "type": "number", "format": "float", "desc": "Multiplicative penalty for repeated tokens."},
+        {"name": "seed", "label": "seed", "required": false, "type": "number", "format": "integer", "desc": "Random seed for deterministic sampling."},
+        {"name": "ignore_eos", "label": "ignore_eos", "required": false, "default": false, "type": "boolean", "desc": "Ignore EOS token and continue generating until max_tokens."}
+      ]
+    },
+    {
+      "inference_task": "Image-Text-to-Text",
+      "arguments": [
+        {"name": "temperature", "label": "temperature", "required": false, "default": 0.7, "min": 0, "max": 2, "type": "number", "format": "float", "desc": "What sampling temperature to use, between 0 and 2."},
+        {"name": "top_p", "label": "top_p", "required": false, "default": 0.9, "type": "number", "format": "float", "min": 0.01, "max": 1, "desc": "Nucleus sampling probability mass."},
+        {"name": "top_k", "label": "top_k", "required": false, "default": -1, "type": "number", "format": "integer", "desc": "Keep only the top-k tokens; -1 disables."},
+        {"name": "max_tokens", "label": "max_tokens", "required": false, "default": 256, "min": 1, "type": "number", "format": "integer", "desc": "The maximum number of tokens to generate in the chat completion."},
+        {"name": "stop", "label": "stop_sequences", "required": false, "default": [], "type": "list", "desc": "Up to 4 sequences where the API will stop generating further tokens."}
+      ]
+    }
+  ],
+  "tasks_base_url": [
+    {"inference_task": "Text Generation", "base_url": "/v1"},
+    {"inference_task": "Image-Text-to-Text", "base_url": "/v1"},
+    {"inference_task": "Text Embedding", "base_url": "/v1/embeddings"}
+  ],
+  "lora_config": "--enable-lora --lora-modules {modules_config}",
+  "lora_modules_separator": " ",
+  "supported_auto_scaling_metrics": ["ml_model_concurrent_requests", "num_of_requests_waiting_in_queue"],
+  "supported_models_architectures": []
+}

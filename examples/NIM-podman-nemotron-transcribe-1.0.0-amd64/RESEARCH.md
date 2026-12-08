@@ -123,7 +123,7 @@ is distributed as part of the NGC runtime, not as the NeMo source code. Files
 under `/usr/local/lib/python3.12/dist-packages/nemotron_transcribe` (including
 `data/warmup_speech.wav`) must be checked directly via **shell-only inspection**
 of the pulled image without launching the NIM. The starter script at
-`nemotron-nim-kubernetes/scripts/inspect-image.sh` is compatible in principle but
+`examples/nemotron-nim-kubernetes/scripts/inspect-image.sh` is compatible in principle but
 uses `docker`; this host normally fronts podman as docker and no image start is
 required.
 

@@ -1,0 +1,14 @@
+--- a/vllm/reasoning/__init__.py
++++ b/vllm/reasoning/__init__.py
+@@ -116,6 +116,11 @@
+         "k2_horizon_reasoning_parser",
+         "K2HorizonReasoningParser",
+     ),
++    # Alias kept for scripts written against the earlier k2moe image.
++    "k2_v3": (
++        "k2_horizon_reasoning_parser",
++        "K2HorizonReasoningParser",
++    ),
+     "mimo": (
+         "mimo_engine_reasoning_parser",
+         "MiMoParserReasoningAdapter",

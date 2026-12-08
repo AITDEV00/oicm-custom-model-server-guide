@@ -1,0 +1,21 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nemotron-transcribe
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: prepare-tmp
+          volumeMounts:
+            - name: model-cache
+              mountPath: /tmp/nim-cache
+      containers:
+        - name: nim
+          volumeMounts:
+            - name: model-cache
+              mountPath: /tmp/nim-cache
+      volumes:
+        - name: model-cache
+          persistentVolumeClaim:
+            claimName: nemotron-model-cache

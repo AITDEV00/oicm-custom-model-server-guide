@@ -1,0 +1,12 @@
+--- a/vllm/model_executor/models/registry.py
++++ b/vllm/model_executor/models/registry.py
+@@ -145,6 +145,9 @@
+     "IQuestLoopCoderForCausalLM": ("iquest_loopcoder", "IQuestLoopCoderForCausalLM"),
+     "JambaForCausalLM": ("jamba", "JambaForCausalLM"),
+     "K2HorizonForCausalLM": ("k2_horizon", "K2HorizonForCausalLM"),
++    # Pre-release K2-Horizon checkpoints (e.g. K2P-LLM/k2moe375B-*) use the
++    # internal "xllm" naming; same weights/architecture as K2HorizonForCausalLM.
++    "XllmForCausalLM": ("k2_horizon", "K2HorizonForCausalLM"),
+     "KimiLinearForCausalLM": (
+         "vllm.models.kimi_k3",
+         "KimiLinearForCausalLM",

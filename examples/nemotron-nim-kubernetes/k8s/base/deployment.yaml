@@ -1,0 +1,165 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nemotron-transcribe
+  labels:
+    app: nemotron-transcribe
+spec:
+  replicas: 1
+  # On a node with only one available GPU, a surge pod cannot acquire that GPU.
+  # Recreate avoids a stalled rollout but causes downtime during replacement.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: nemotron-transcribe
+  template:
+    metadata:
+      labels:
+        app: nemotron-transcribe
+    spec:
+      automountServiceAccountToken: false
+      # If needed, add imagePullSecrets for your *private derived-image* registry.
+      # imagePullSecrets:
+      #   - name: your-registry-credentials
+      # Add your actual GPU node labels here when a cluster contains other GPUs.
+      # nodeSelector:
+      #   your.example.com/gpu-type: h200
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        runAsGroup: 10000
+        fsGroup: 10000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: prepare-tmp
+          image: registry.example.com/your-team/nemotron-transcribe-runner:1.0.0
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 027
+              mkdir -p /tmp/runner/.cache /tmp/runner/.config \
+                /tmp/runner/.local/share /tmp/nim-tmp /tmp/nim-runtime \
+                /tmp/nim-cache /tmp/nim-workspace
+              test -w /tmp/nim-tmp
+              test -w /tmp/nim-cache
+              test -w /tmp/nim-workspace
+              echo 'Writable NIM directories prepared under /tmp.'
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "100m"
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: nim
+          image: registry.example.com/your-team/nemotron-transcribe-runner:1.0.0
+          imagePullPolicy: IfNotPresent
+          # Do not override NVIDIA's entrypoint or CMD.
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 9000
+              protocol: TCP
+          env:
+            - name: NGC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: nim-ngc-key
+                  key: NGC_API_KEY
+            - name: NIM_HTTP_API_PORT
+              value: "9000"
+            - name: NIM_TAGS_SELECTOR
+              value: "precision=fp8,concurrency=high"
+            - name: ASR_STARTUP_TIMEOUT
+              value: "3600"
+            # NIM_CACHE_PATH and NIM_WORKSPACE are documented for this NIM.
+            - name: NIM_CACHE_PATH
+              value: /tmp/nim-cache
+            - name: NIM_WORKSPACE
+              value: /tmp/nim-workspace
+            # The following are candidate runtime/cache redirects. NVIDIA
+            # documents NIM_WRITABLE_ROOT for its LLM NIM, but does not confirm
+            # it for this Speech image. Validate with the target image/node.
+            - name: NIM_WRITABLE_ROOT
+              value: /tmp/nim-runtime
+            - name: HOME
+              value: /tmp/runner
+            - name: TMPDIR
+              value: /tmp/nim-tmp
+            - name: XDG_CACHE_HOME
+              value: /tmp/runner/.cache
+            - name: XDG_CONFIG_HOME
+              value: /tmp/runner/.config
+            - name: XDG_DATA_HOME
+              value: /tmp/runner/.local/share
+            - name: HF_HOME
+              value: /tmp/runner/.cache/huggingface
+            - name: VLLM_CACHE_ROOT
+              value: /tmp/runner/.cache/vllm
+            - name: TRITON_CACHE_DIR
+              value: /tmp/runner/.cache/triton
+            - name: TORCHINDUCTOR_CACHE_DIR
+              value: /tmp/runner/.cache/torchinductor
+            - name: TORCH_EXTENSIONS_DIR
+              value: /tmp/runner/.cache/torch_extensions
+            - name: CUDA_CACHE_PATH
+              value: /tmp/runner/.cache/cuda
+            - name: MPLCONFIGDIR
+              value: /tmp/runner/.config/matplotlib
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          resources:
+            # Illustrative reservations: size for your node and actual load.
+            requests:
+              cpu: "4"
+              memory: 16Gi
+              ephemeral-storage: 50Gi
+            limits:
+              cpu: "16"
+              memory: 48Gi
+              ephemeral-storage: 120Gi
+              nvidia.com/gpu: "1"
+          startupProbe:
+            httpGet:
+              path: /v1/health/ready
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 360
+          readinessProbe:
+            httpGet:
+              path: /v1/health/ready
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /v1/health/live
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 100Gi
