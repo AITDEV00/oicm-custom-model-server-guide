@@ -53,6 +53,11 @@ if [ -z "$MODEL" ]; then
     fail "usage: $0 [image] <model-dir>  (startup.sh refuses to run without a checkpoint)"
 fi
 [ -f "$MODEL/config.json" ] || fail "$MODEL has no config.json; it is not a checkpoint"
+command -v envsubst >/dev/null \
+    || fail "envsubst is required for the reproducible OICM-input fixture"
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+OICM_ENV="${OICM_INPUTS:-$SCRIPT_DIR/verify-oicm-inputs.env}"
+[ -f "$OICM_ENV" ] || fail "missing OICM-input fixture: $OICM_ENV"
 
 # Every role starts from the shipped entry point. The model is mounted read-only,
 # exactly like the PVC, and /tmp stays a fresh tmpfs.
@@ -62,6 +67,7 @@ run_role() {
     podman run --rm --read-only --user 10000:0 --cap-drop=ALL \
         --security-opt no-new-privileges --tmpfs "/tmp:rw,size=$SIZE" \
         -v "$MODEL:/model:ro" \
+        --env-file <(MODEL=/model envsubst < "$OICM_ENV") \
         --entrypoint /bin/bash "$IMAGE" -c "$script" >"$log" 2>&1
 }
 
@@ -79,9 +85,11 @@ set -a
 . "$DS41H_REPO/fpr/build/prebuilt.env"
 set +a
 export DS41H=1 CUDA_VISIBLE_DEVICES=""
+export DS41H_RUNTIME_TREE="${DS41H_RUNTIME_TREE:-/tmp/ds41h/tree}"
 export PHYS_ROOT="$DS41H_REPO/fpr"
-export PYTHONPATH="$PHYS_ROOT:$DS41H_REPO:$DS41H_REPO/runtime"
-cd "$PHYS_ROOT"
+export PYTHONPATH="/app:$PHYS_ROOT:$DS41H_REPO:$DS41H_REPO/runtime"
+# Inline Python subprocesses still need /app on sys.path after this chdir.
+cd /app
 '
 
 # ----------------------------------------------------------------------
@@ -119,10 +127,11 @@ PATH_PROBE=$(sed -n '/STARTUP_ENV/,/STARTUP_TREE/p' "$LOG_DIR/startup.log" \
              | grep -E '^[A-Z0-9_]+=')
 [ -n "$PATH_PROBE" ] || fail "startup.sh printed no environment"
 while IFS='=' read -r name value; do
-    case "$value" in
-        /tmp/*) : ;;
-        /srv/ds41h|/srv/ds41h/*) : ;;
-        "") fail "$name is empty" ;;
+    case "$name:$value" in
+        *:/tmp/*) : ;;
+        *:/srv/ds41h|*:/srv/ds41h/*) : ;;
+        HF_HOME:/app/models/base_model) : ;;
+        *:) fail "$name is empty" ;;
         *) fail "$name=$value is neither under /tmp nor a read-only input" ;;
     esac
 done <<< "$PATH_PROBE"
@@ -138,8 +147,10 @@ grade "every startup cache variable resolves under /tmp (or is a read-only input
 #   Engine side  Engine.moe_x2() is the engine's own method, driven by the shipped
 #                NATIVE_SW set rather than a hand-copied flag list.
 #
-# The pass also fingerprints every prebuilt .so before and after, so the report
-# states which artifacts were reused and which rebuilt.
+# The pass also fingerprints EVERY .so under the mirrored build roots (the
+# full set, not a subset) before and after, so a reuse claim can never be made
+# from 17 of 60 files. A second pass in the SAME process and a pass in a
+# SECOND PROCESS (a fresh interpreter, same tree) must both reuse everything.
 # ----------------------------------------------------------------------
 run_role loaders "$PREAMBLE"'
 set -a
@@ -147,7 +158,9 @@ set -a
 set +a
 for kv in ${NATIVE_SW:-}; do export "$kv"; done
 echo "NATIVE_SW=$NATIVE_SW"
-"$VIRTUAL_ENV/bin/python" /app/verify-loaders.py --passes 2 \
+echo "MOUNT_PROOF: /tmp must be the emulated emptyDir (tmpfs), not the image"
+df -T /tmp | tail -1
+"$VIRTUAL_ENV/bin/python" /app/verify-loaders.py --passes 2 --cross-process \
     --fingerprint /tmp/ds41h/fingerprint.json
 '
 rc=$?
@@ -155,9 +168,13 @@ if [ $rc -ne 0 ]; then
     tail -60 "$LOG_DIR/loaders.log" | sed 's/^/    /'
     fail "a real loader path failed (see $LOG_DIR/loaders.log)"
 fi
-grep -E "^(ok |LOAD |NATIVE_SW=|     reused=|     components enabled=)" "$LOG_DIR/loaders.log" | sed 's/^/    /'
-grep -q "all loader checks passed" "$LOG_DIR/loaders.log" \
+grep -E "^(ok |LOAD |NATIVE_SW=|MOUNT_PROOF|     \[|Filesystem|     components enabled=|note |required engine loaders)" "$LOG_DIR/loaders.log" | sed 's/^/    /'
+grep -q "all required loaders loaded from the writable tree; no failures" "$LOG_DIR/loaders.log" \
     || fail "verify-loaders.py did not report success"
+grep -q "tmpfs" "$LOG_DIR/loaders.log" \
+    || fail "the loaders role did not run on a tmpfs /tmp; the emulated mount is not proven"
+grep -q "required engine loaders for this switch set: " "$LOG_DIR/loaders.log" \
+    || fail "verify-loaders.py did not derive the required loader set from NATIVE_SW"
 if grep -qiE "keeping stock|extension unavailable|stock FlashMLA" "$LOG_DIR/loaders.log"; then
     grep -iE "keeping stock|extension unavailable|stock FlashMLA" "$LOG_DIR/loaders.log" | sed 's/^/    /'
     fail "a stock fallback was reported; the optimized path is not proven"
@@ -165,29 +182,50 @@ fi
 grade "real API/plugin and engine loader paths load, with no stock fallback"
 
 # ----------------------------------------------------------------------
-# Role 2b: artifact reuse across passes.
+# Role 2b: artifact reuse across passes and across processes.
 #
 # Relocation gives a torch-managed extension no build_directory, so the first
-# pass may rebuild it once. A rebuild in the SECOND pass means the tree is not
-# stable and every container start would pay the compile cost again.
+# pass may rebuild it once. A rebuild in the SECOND pass, or in the CHILD
+# process (a fresh interpreter against the same tree), means the tree is not
+# stable and every start would pay the compile cost again. The counts come from
+# the FULL artifact set, so a reuse claim can never be made from a subset.
 # ----------------------------------------------------------------------
 python3 - "$LOG_DIR/loaders.log" > "$LOG_DIR/fingerprint.txt" <<'PY'
 import re, sys
 text = open(sys.argv[1], errors="replace").read()
-for match in re.finditer(r"reused=(\d+) rebuilt=(\d+) missing=(\d+)", text):
-    print(" ".join(match.groups()))
+# Normalise the label so the shell can select a row:
+#   "pass 1" / "pass 2"  -> "pass <n> <artifacts> <reused> <rebuilt> <missing>"
+#   "child-pass 1"       -> "child-pass <artifacts> <reused> <rebuilt> <missing>"
+for match in re.finditer(
+        r"\[((?:child-)?pass) (\d+)\] artifacts=(\d+) reused=(\d+) rebuilt=(\d+) missing=(\d+)",
+        text):
+    kind, index = match.group(1), match.group(2)
+    counts = " ".join(match.group(3, 4, 5, 6))
+    print(f"{kind} {index} {counts}" if kind == "pass" else f"{kind} {counts}")
 PY
 rc=$?
 [ $rc -eq 0 ] || fail "cannot read the artifact fingerprint"
-sed 's/^/    reused rebuilt missing: /' "$LOG_DIR/fingerprint.txt"
-FIRST=$(sed -n '1p' "$LOG_DIR/fingerprint.txt")
-SECOND=$(sed -n '2p' "$LOG_DIR/fingerprint.txt")
-[ -n "$FIRST" ] || fail "pass 1 produced no artifact fingerprint"
-[ -n "$SECOND" ] || fail "pass 2 produced no artifact fingerprint"
-read -r _R2 _B2 _M2 <<< "$SECOND"
-[ "$_B2" -eq 0 ] || fail "pass 2 rebuilt $_B2 artifact(s); the prepared tree is not stable across passes"
-[ "$_M2" -eq 0 ] || fail "pass 2 lost $_M2 artifact(s)"
-grade "the second loader pass reuses every artifact ($_R2 files, 0 rebuilt)"
+sed 's/^/    /' "$LOG_DIR/fingerprint.txt"
+PASS1=$(awk '$1=="pass" && $2=="1"' "$LOG_DIR/fingerprint.txt")
+PASS2=$(awk '$1=="pass" && $2=="2"' "$LOG_DIR/fingerprint.txt")
+CHILD=$(awk '$1=="child-pass"' "$LOG_DIR/fingerprint.txt")
+[ -n "$PASS1" ] || fail "pass 1 produced no artifact fingerprint"
+[ -n "$PASS2" ] || fail "pass 2 produced no artifact fingerprint"
+[ -n "$CHILD" ] || fail "the child process produced no artifact fingerprint; the cross-process pass did not run"
+# fields: key artifacts reused rebuilt missing
+# pass rows:  "pass <n> <artifacts> <reused> <rebuilt> <missing>"  (6 fields)
+# child rows: "child-pass <artifacts> <reused> <rebuilt> <missing>" (5 fields)
+A1=$(echo "$PASS1" | awk '{print $3}'); R1=$(echo "$PASS1" | awk '{print $4}')
+A2=$(echo "$PASS2" | awk '{print $3}'); R2=$(echo "$PASS2" | awk '{print $4}')
+B2=$(echo "$PASS2" | awk '{print $5}'); M2=$(echo "$PASS2" | awk '{print $6}')
+AC=$(echo "$CHILD" | awk '{print $2}'); RC=$(echo "$CHILD" | awk '{print $3}')
+BC=$(echo "$CHILD" | awk '{print $4}'); MC=$(echo "$CHILD" | awk '{print $5}')
+[ "$B2" -eq 0 ] || fail "pass 2 rebuilt $B2 artifact(s); the prepared tree is not stable across passes"
+[ "$M2" -eq 0 ] || fail "pass 2 lost $M2 artifact(s)"
+[ "$BC" -eq 0 ] || fail "the child process rebuilt $BC artifact(s); the tree is not stable across processes"
+[ "$MC" -eq 0 ] || fail "the child process lost $MC artifact(s)"
+[ "$R2" -ge "$R1" ] || fail "pass 2 sees fewer artifacts than pass 1 ($R2 < $R1)"
+grade "pass 2 and the child process reuse every artifact (pass 2: $R2 of $A2, 0 rebuilt; child: $RC of $AC, 0 rebuilt)"
 
 # ----------------------------------------------------------------------
 # Role 3: restart. The same stamp must reuse the tree instead of recopying it.

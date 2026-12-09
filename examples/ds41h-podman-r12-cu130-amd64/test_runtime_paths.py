@@ -239,11 +239,59 @@ def test_assert_only_allows_tmp_and_the_engram_exception() -> None:
                        allow=[tree], allow_exact=[("DS41H_ENGRAM_HOST_DIR", shm)]) == 1, \
             "the Engram exception must not cover another directory"
 
-        # read-only inputs and path lists are not write targets
+        # The exact eight read-only OICM inputs rejected by the first H200
+        # deployment, plus the existing model input and a library list.
         assert _assert(manifest, {"VIRTUAL_ENV": f"{image}/venv",
                                   "MODEL": "/model",
+                                  "ENGRAM_MODEL": "/data-volume",
+                                  "HF_HOME": "/app/models/base_model",
+                                  "LORA_DOWNLOAD_PATH": "/app/models/loras",
+                                  "MODEL_DOWNLOAD_PATH": "/app/models/base_model",
+                                  "NODE_EXTRA_CA_CERTS": "/etc/ssl/certs/ca.crt",
+                                  "PIP_CERT": "/etc/ssl/certs/ca.crt",
+                                  "PROJECTED_VOLUME_SERVICE_ACCOUNT_PATH":
+                                      "/projected-volume-lease-service-account/token",
+                                  "REQUESTS_CA_BUNDLE": "/etc/ssl/certs/ca.crt",
+                                  "SSL_CERT_FILE": "/etc/ssl/certs/ca.crt",
                                   "LD_LIBRARY_PATH": f"{image}/lib:/usr/lib"},
                        allow=[tree]) == 0
+
+        # Exemptions use exact names. A derived output variable must not inherit
+        # read-only status merely because its name ends with a checkpoint suffix.
+        assert "PROJECTED_VOLUME_SERVICE_ACCOUNT_PATH_BACKUP" \
+            not in rp.READ_ONLY_ENV
+        assert rp.env_targets({
+            "PROJECTED_VOLUME_SERVICE_ACCOUNT_PATH_BACKUP": f"{image}/dump"
+        }) == [("PROJECTED_VOLUME_SERVICE_ACCOUNT_PATH_BACKUP",
+                Path(f"{image}/dump"))]
+
+        # SITE_ENV is a file startup.sh GENERATES each start: it is a write
+        # target, so a value outside the writable roots must fail and a value
+        # inside them must pass.
+        assert _assert(manifest, {"SITE_ENV": f"{image}/site.env"},
+                       allow=[tree]) == 1, \
+            "a SITE_ENV override outside /tmp must fail; it is generated output"
+        assert _assert(manifest, {"SITE_ENV": f"{tree}/site.env"},
+                       allow=[tree]) == 0, \
+            "a SITE_ENV under the writable roots must be checked and pass"
+
+        # a relative write name resolves against the CURRENT directory (that is
+        # how the engine's builders treat it), so the RESULT is checked: a name
+        # resolving inside the tree passes, one escaping it fails.
+        cwd = os.getcwd()
+        os.chdir(tree)                     # the release directory in this test
+        try:
+            assert _assert(manifest, {"C1M_BUILD": "build_s8mc"},
+                           allow=[tree]) == 0, \
+                "a relative build name resolving inside the tree must pass"
+            escape = root / "escape"
+            escape.mkdir()
+            (escape / "leak").mkdir()
+            assert _assert(manifest, {"C1M_BUILD": "../../escape/leak"},
+                           allow=[tree]) == 1, \
+                "a relative value that escapes the writable roots must fail"
+        finally:
+            os.chdir(cwd)
 
 
 def test_assert_fails_closed_on_missing_inputs() -> None:

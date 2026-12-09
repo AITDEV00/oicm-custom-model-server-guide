@@ -1,6 +1,13 @@
 # Write-path inventory — ds41h R12 under OICM
 
-Date: 2026-12-09. Applies to `r12-rofix-cu130-amd64`.
+Date: 2026-12-09. Applies to `r12-rofix-inputs-20261209-cu130-amd64`.
+Manifest: `sha256:a6b3619f46f4e4fb2b33eb3ce327af8d3851e2832b1aa550006b641edc063a90`.
+
+`runtime_paths.py` classifies absolute environment paths as write targets by
+default. `READ_ONLY_ENV` declares only specific checkpoint, LoRA, certificate,
+platform-token, interpreter, and input locations. Never make those paths
+writable merely to satisfy that assertion. Test each new read-only input using
+the real platform environment. Generated output must remain below `/tmp`.
 
 Every path below is either **read-only** (never written at runtime) or **writable**
 (under `/tmp`, or the approved `/dev/shm` Engram location). A path is writable only

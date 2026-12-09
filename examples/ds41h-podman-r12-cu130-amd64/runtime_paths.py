@@ -129,7 +129,15 @@ def probe(path: Path) -> None:
     """Create, lock and remove exactly what a JIT loader needs in `path`.
 
     Raises OSError with the real errno when the directory cannot accept a write.
+
+    A path that already EXISTS as a file (SITE_ENV is regenerated on every
+    start) is probed in place: the file itself must be openable for writing and
+    truncatable, which is what the generator (`cat > "$SITE_ENV"`) does to it.
     """
+    if path.is_file():
+        with open(path, "r+b"):
+            pass
+        return
     path.mkdir(parents=True, exist_ok=True)
     lock = path / "lock"          # PyTorch's FileBaton uses this exact name
     handle = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -142,22 +150,35 @@ def inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
-# Environment variables that legitimately hold a READ-ONLY path. Everything else
-# that holds an absolute path is treated as a write target and must pass the
-# allow-list. This list is the only exemption, so a cache variable the release
-# adds later fails the assertion instead of being silently accepted.
-# Paths the runtime only READS. The image, the venv, the checkpoint volume and
-# the mirrored sources live here; a generated write into any of them is the
-# defect this assertion exists to catch, so they are named and skipped.
+# Environment variables that legitimately hold a path the runtime only READS.
+# Everything else that holds an absolute path is treated as a write target and
+# must pass the allow-list. This list is the only exemption, so a cache
+# variable the release adds later fails the assertion instead of being
+# silently accepted.
+#
+# Scope note: several of these (DS41H_REPO, PHYS_ROOT, NATIVE_ROOT) point into
+# the WRITABLE mirror after startup.sh remaps them. They are read-only in the
+# sense that no generated write targets them as an output directory; the
+# extension BUILD roots under them are named by the manifest and checked
+# separately. A variable is listed here only for its read use, never to dodge
+# a write check: if a variable ever becomes a write target, remove it here and
+# it will be checked like every other path.
 READ_ONLY_ENV = frozenset({
     "VIRTUAL_ENV", "DS41H_REPO", "DS41H_IMAGE_HOME", "DS41H_REF", "PHYS_ROOT",
     "MODEL", "DS41H_MODEL_DIR", "MODEL_DOWNLOAD_FOLDER", "PVC_PATH", "BASE_PATH",
+    # OICM owns the read-only checkpoint and its download delivery paths.
+    "ENGRAM_MODEL", "HF_HOME", "MODEL_DOWNLOAD_PATH", "LORA_DOWNLOAD_PATH",
     "CUDA_HOME", "CUDA_PATH", "CUDA_ROOT", "CUDACXX",
-    "FRONTEND_BIN", "FE_WEBP_LIB_DIR", "FPR_CONFIG", "NATIVE_ROOT", "SITE_ENV",
+    "FRONTEND_BIN", "FE_WEBP_LIB_DIR", "FPR_CONFIG", "NATIVE_ROOT",
     "DS41H_DEPLOY", "DS41H_COMMIT", "NVIDIA_VISIBLE_DEVICES",
+    # The platform mounts these files read-only for the container.
+    "NODE_EXTRA_CA_CERTS", "PIP_CERT", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE",
+    "PROJECTED_VOLUME_SERVICE_ACCOUNT_PATH",
     # Shell and loader bookkeeping: never a cache the runtime writes into.
     "PWD", "OLDPWD", "_", "SHELL", "SHLVL", "HOME_IMAGE", "LD_PRELOAD",
 })
+# SITE_ENV is deliberately NOT here: startup.sh GENERATES /tmp/ds41h/site.env
+# on every start, so it is a write target and must be checked like one.
 
 # Variables that hold a LIST of paths; a single-element check would be wrong.
 LIST_ENV = frozenset({"PATH", "LD_LIBRARY_PATH", "LIBRARY_PATH", "PYTHONPATH",
@@ -176,6 +197,10 @@ def env_targets(env: dict[str, str]) -> list[tuple[str, Path]]:
     Classification is by exclusion: a variable is a write target unless it is a
     known read-only input or a path list. New cache variables are therefore
     checked automatically, which is what makes the assertion fail closed.
+
+    Write-related RELATIVE names are included: the engine's builders resolve
+    them against the current directory, so cmd_assert resolves and checks them
+    the same way instead of skipping them.
     """
     targets = []
     for name, value in sorted(env.items()):
@@ -183,10 +208,21 @@ def env_targets(env: dict[str, str]) -> list[tuple[str, Path]]:
             continue
         if name.startswith("NVIDIA_"):
             continue
-        if not value.startswith("/"):
+        if not value.startswith("/") and not _write_related(name):
             continue
         targets.append((name, Path(value)))
     return targets
+
+
+def _write_related(name: str) -> bool:
+    """True when a variable NAME marks a location the runtime writes to.
+
+    C1M_BUILD=build_s8mc (a relative build name from the release's switch set)
+    is the case that matters: it is a write target even though it is relative,
+    because the builder resolves it against the release directory and writes
+    the result there.
+    """
+    return name.endswith(("_BUILD", "_DIR", "_ROOT", "_CACHE", "_TMP", "_HOME"))
 
 
 def read_env_file(path: Path) -> dict[str, str]:
@@ -281,8 +317,21 @@ def cmd_assert(args: argparse.Namespace) -> int:
         seen.add((source, str(path)))
         if not path.is_absolute():
             # A relative build name (C1M_BUILD=build_srv) resolves against the
-            # release's own directory, which the allow-list already covers.
-            relative.append(f"{source}={path}")
+            # release's own directory once the engine uses it, so resolve it
+            # the same way here and check the RESULT. Logging it as a special
+            # case would let a bad one through: the release directory is under
+            # the allow-list, but a relative value with a .. escape is not.
+            resolved = Path(os.path.abspath(str(path)))
+            verdict, detail = classify(source, resolved, allow, allow_exact)
+            if verdict == "FAIL":
+                errors.append(f"{source}={path} -> {resolved} {detail}")
+                continue
+            try:
+                probe(resolved)
+            except OSError as exc:
+                errors.append(f"{source}={path} -> {resolved} is not writable: {exc}")
+                continue
+            relative.append(f"{source}={path} -> {resolved} (resolved and checked)")
             continue
         verdict, detail = classify(source, path, allow, allow_exact)
         if verdict == "FAIL":
@@ -315,7 +364,7 @@ def cmd_assert(args: argparse.Namespace) -> int:
         print("FATAL: a generated-write location is outside the approved writable "
               "roots or is not writable. The engine would fail with "
               "OSError [Errno 30] after the weight conversion, write into the "
-              "read-only image, or fall back to a stock kernel.", file=sys.stderr)
+              "read-only image, or fall back to a stock kernel.")
         return 1
     return 0
 

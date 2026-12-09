@@ -27,14 +27,25 @@ the build. Building from `main` is impossible: no `checkout main` exists.
 
 ## Build and publish
 
+**Resume work:** read [BUILD-STATUS.md](BUILD-STATUS.md) first. It records the
+current immutable image, the live H200 acceptance state, local test results,
+the patch-overlay workflow, and the failure recovery playbook.
+
 ```bash
 make build-ds41h-r12-cu130
 make verify-ds41h-r12-cu130            # offline: commit pin, versions, artifacts, syntax
-make deliver-ds41h-r12-cu130           # MinIO relay; preferred
-make verify-ds41h-r12-cu130-harbor     # read-only Harbor check
+make build-ds41h-r12-overlay           # fast harness/Python patch on a preserved base
+make push-ds41h-r12-overlay            # direct Harbor push over the corporate network
+make verify-ds41h-r12-overlay-harbor   # verify config digest and every diff_id
 ```
 
-Target: `registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/mlops/mlops-serving/ds41h:r12-cu130-amd64`
+The optional MinIO relay is an off-site recovery tool. It is not the normal
+publication route over the corporate network. Set a new immutable tag and
+`DS41H_BASE` for every overlay. Read the returned manifest digest before deploy.
+
+The historical full-build target is `…/mlops/mlops-serving/ds41h:r12-cu130-amd64`.
+The current corrected image uses `r12-rofix-inputs-20261209-cu130-amd64` with
+verified manifest `sha256:a6b3619f…`. See the handover for the complete digest.
 
 ## What the build does
 
@@ -615,11 +626,17 @@ explicit build directory (`route2_ext`, `moe_raw_ext`, `moe_v4`, `moe_x2`,
 appears once per container.
 
 `verify-runtime-paths.sh` measures this instead of asserting it: it fingerprints
-every prebuilt `.so` before and after a loader pass, and fails if a **second**
-pass rebuilds anything. In the recorded run, pass 1 was
-`reused=15 rebuilt=2 missing=0` and pass 2 was `reused=17 rebuilt=0 missing=0` —
-that is, exactly the two torch-managed extensions rebuild, and nothing rebuilds
-twice.
+**every** `.so` under the mirrored build roots — the full set, not a subset —
+before and after each loader pass, and fails if a **second** pass, or a pass in
+a **second process**, rebuilds anything. A reuse figure quoted from a 17-file
+subset of the 60-artifact tree would prove nothing; the counts below cover the
+whole set.
+
+In the recorded corrected-image run: pass 1 was `59 artifacts, 55 reused, 4
+rebuilt, none missing`. Pass 2 and a fresh child process each reused all 59
+artifacts with none rebuilt. Four rebuilds include the two explicit-directory
+loaders exercised by the tests. Nothing rebuilds twice. `pmf` is not required
+by the shipped switch set; R12 lacks its `moe_route.cu` input.
 
 ## What the verification harness runs
 

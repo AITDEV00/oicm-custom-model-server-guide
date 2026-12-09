@@ -78,11 +78,28 @@ if ! compgen -G "${MODEL}/*.safetensors" >/dev/null && [ ! -f "${MODEL}/model.sa
 fi
 say "model: ${MODEL}"
 
-# --- 3. Writable HOME / TMPDIR -------------------------------------------------
-# /home/runner is read-only under OICM.
+# --- 3. Writable HOME / TMPDIR ------------------------------------------------
+#
+# An operator can override TMPDIR and the runtime tree root. An invalid override
+# (a path inside the read-only image, or on the read-only PVC) is rejected HERE,
+# before anything is derived from it: env.sh re-derives TMPDIR from DS41H_HOME,
+# and a bad value would otherwise surface only as Errno 30 deep inside a build.
 export HOME=/tmp
 export TMPDIR="${TMPDIR:-/tmp}"
+case "${TMPDIR}" in
+    /tmp|/tmp/*) : ;;
+    *) fatal "TMPDIR=${TMPDIR} is not under /tmp; the only writable mount is /tmp" ;;
+esac
 mkdir -p "${TMPDIR}" || fatal "TMPDIR ${TMPDIR} is not writable"
+
+# The compiler cache. torch's _wrap_compiler() prepends ccache to every ninja
+# compile line (verified: cxx = ccache /usr/bin/g++ in the shipped build.ninja),
+# and ccache's default directory is $XDG_CACHE_HOME/ccache. env.sh sets
+# XDG_CACHE_HOME from DS41H_HOME, which is under /tmp, but that is an INDIRECT
+# dependency: nothing in the release names ccache, so an env.sh change would
+# silently repoint it at the read-only image. Pin it by declaration.
+export CCACHE_DIR="${CCACHE_DIR:-/tmp/ds41h/home/cache/ccache}"
+mkdir -p "${CCACHE_DIR}" || fatal "cannot create CCACHE_DIR ${CCACHE_DIR}"
 
 # --- 4. Runtime directories ----------------------------------------------------
 # DS41H_RUN holds the active native.env copy, the state file and the pause flag.
@@ -144,10 +161,15 @@ unset _cache_dir
 # value set at this point would be overwritten by both, so it would only look
 # correct. Section 8 is the single place that decides where build output goes.
 
-# --- 6. Air-gap ----------------------------------------------------------------
+# --- 6. Air-gap and read-only checkpoint inputs ---------------------------------
 export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
 export TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-1}"
 export HF_HUB_DISABLE_TELEMETRY=1
+# env.sh supplies default writable HF caches with plain assignments. Restore
+# explicit OICM inputs after env.sh so OICM's MODEL_DOWNLOAD_PATH survives.
+# HF_HOME remains a Hugging Face cache, not a checkpoint destination. A
+# checkpoint-mapped HF_HOME needs HF_HUB_OFFLINE already set (above).
+DS41H_CHECKPOINT_MODEL_PATH="${MODEL_DOWNLOAD_PATH:-}"
 
 # --- 7. CUDA forward-compatibility --------------------------------------------
 # IMAGE_CUDA_VERSION is baked into the image (cu130 -> 13000). The probe reports
@@ -232,6 +254,11 @@ fi
 # the mapping has exactly one definition and this script only consumes it.
 IMAGE_HOME="${DS41H_IMAGE_HOME:-/srv/ds41h}"
 RUNTIME_TREE="${DS41H_RUNTIME_TREE:-/tmp/ds41h/tree}"
+# Reject an invalid runtime-tree override before anything is written to it.
+case "${RUNTIME_TREE}" in
+    /tmp/*) : ;;
+    *) fatal "DS41H_RUNTIME_TREE=${RUNTIME_TREE} is not under /tmp; the only writable mount is /tmp" ;;
+esac
 RUNTIME_PATHS=/app/runtime_paths.py
 [ -f "${RUNTIME_PATHS}" ] || fatal "missing ${RUNTIME_PATHS}"
 
@@ -263,14 +290,50 @@ say "runtime tree: ${RUNTIME_TREE} (repo ${DS41H_REPO})"
 # on a cold container; that is a startup-time cost, not a correctness defect.
 REPO="${DS41H_REPO}"
 SITE_ENV="${SITE_ENV:-/tmp/ds41h/site.env}"
+# SITE_ENV is a file this script GENERATES on every start, so it is a write
+# target by definition; the assertion must see it as one (it is exported by
+# runtime.sh's caller and read by runtime.sh, and it lives under /tmp).
+export SITE_ENV
 PHYS_WCACHE="${PHYS_WCACHE:-/tmp/ds41h/wcache}"
 export PHYS_WCACHE
 mkdir -p "${PHYS_WCACHE}" || fatal "cannot create PHYS_WCACHE=${PHYS_WCACHE}"
+
+# DS41H_DEPLOY: the directory whose ds41h/ holds the production kernel package.
+# pm_fused reads $DS41H_DEPLOY/ds41h/cuext.py and $DS41H_DEPLOY/ds41h/kernels/,
+# and build_native.sh exports DS41H_DEPLOY=$R where R=$DS41H_REPO -- i.e. the
+# REPOSITORY root, not its parent. The build also derives it from `import
+# ds41h` (prebuild_ext.py:165-170), which yields the same place: the repo root
+# that contains ds41h/. Deriving it here, the same way, keeps the runtime and
+# the build agreeing; the case below then proves it landed inside the mirror.
+if [ -z "${DS41H_DEPLOY:-}" ]; then
+    DS41H_DEPLOY=$(python3 - <<'PY'
+import os, sys
+sys.path.insert(0, os.environ.get("DS41H_REPO", ""))
+try:
+    import ds41h
+except Exception:                        # noqa: BLE001 - reported by the fatal below
+    sys.exit(1)
+from pathlib import Path
+for p in list(ds41h.__path__):
+    if (Path(p) / "cuext.py").exists():
+        print(Path(p).parent)            # the repo root that contains ds41h/
+        break
+PY
+    ) || fatal "cannot derive DS41H_DEPLOY: the ds41h kernel package is not importable from DS41H_REPO=${DS41H_REPO:-<unset>}"
+    export DS41H_DEPLOY
+fi
+[ -f "${DS41H_DEPLOY}/ds41h/cuext.py" ] \
+    || fatal "DS41H_DEPLOY=${DS41H_DEPLOY} does not contain ds41h/cuext.py; pm_fused would fail"
+case "${DS41H_DEPLOY}" in
+    /tmp/*) : ;;
+    *) fatal "DS41H_DEPLOY=${DS41H_DEPLOY} resolves outside /tmp; the mirrored tree must own the production kernels" ;;
+esac
 
 cat > "${SITE_ENV}" <<EOF
 # Generated by /app/startup.sh -- container runtime paths.
 export DS41H_HOME=${DS41H_HOME}
 export DS41H_REPO=${REPO}
+export DS41H_DEPLOY=${DS41H_DEPLOY}
 export VIRTUAL_ENV=${VIRTUAL_ENV}
 export MODEL=${MODEL}
 export DS41H_MODEL_DIR=${MODEL}
@@ -314,6 +377,10 @@ _ENV_SNAPSHOT="${DS41H_RUN}/effective-env.txt"
     source "${REPO}/scripts/env.sh"
     # shellcheck disable=SC1090
     [ -f "${REPO}/fpr/build/prebuilt.env" ] && source "${REPO}/fpr/build/prebuilt.env"
+    if [ -n "${DS41H_CHECKPOINT_MODEL_PATH}" ]; then
+        export MODEL_DOWNLOAD_PATH="${DS41H_CHECKPOINT_MODEL_PATH}"
+    fi
+    unset DS41H_CHECKPOINT_MODEL_PATH
     # TMPDIR and every cache variable must also survive a child process, so make
     # the resolved value visible and machine-readable.
     env
@@ -328,7 +395,18 @@ python3 "${RUNTIME_PATHS}" assert \
     --writable "${DS41H_LOGS}" \
     --writable "${PHYS_WCACHE}" \
     || fatal "a generated-write location is outside /tmp or is not writable (see above)"
-say "writable assertion passed (log ${_ENV_SNAPSHOT})"
+
+# The Engram exception is validated by the MOUNT, not by a write probe at the
+# root of /dev/shm: a generic probe would only prove that SOME directory is
+# writable, not that the memory-backed emptyDir the deployment declares is
+# what is actually mounted (the container default is 64 MB, which truncates a
+# table much later with an EFAULT). The mount type is the property that matters,
+# so it is what is checked.
+if [ "$(stat -f -c %T /dev/shm 2>/dev/null)" != "tmpfs" ]; then
+    fatal "DS41H_ENGRAM_HOST_DIR=/dev/shm is not on a tmpfs mount; the Engram host tables need the memory-backed emptyDir (stat -f -c %T says '$(stat -f -c %T /dev/shm 2>/dev/null || echo unavailable)')"
+fi
+say "writable assertion passed (log ${_ENV_SNAPSHOT}); /dev/shm is a tmpfs mount"
+
 
 # STARTUP_STOP_AFTER=assert runs everything above -- the real DS41H_HOME and
 # cache derivation, the tree mirror, site.env and the effective-environment

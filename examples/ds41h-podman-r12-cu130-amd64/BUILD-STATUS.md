@@ -1,0 +1,291 @@
+# ds41h R12 build status and agent handover
+
+Updated: **2026-12-09**. Read this file first when resuming work.
+Treat the live checks in this file as a timestamped snapshot. Query Kubernetes
+again before changing the pod.
+
+## 1. Current production candidate
+
+| Item | Current value |
+|---|---|
+| Registry repository | `registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/mlops/mlops-serving/ds41h` |
+| Tag | `r12-rofix-inputs-20261209-cu130-amd64` |
+| **Verified immutable manifest** | **`sha256:a6b3619f46f4e4fb2b33eb3ce327af8d3851e2832b1aa550006b641edc063a90`** |
+| Local config/image ID | `sha256:41ff342f39056f8c74baad6e6c5a4b854c5723936383b9dc5418253449aa03f6` |
+| Local tag | `localhost/oicm/ds41h:r12-rofix-inputs-20261209-cu130-amd64` |
+| Layers | 38; registry config and uncompressed diff IDs match exactly |
+| Root filesystem size | 16.74 GiB |
+| Base local image | `localhost/oicm/ds41h:r12-engram-fix-cu130-amd64`, image ID `52daa3a5d1c6…` |
+| Earlier rejected image | `ds41h:r12-rofix-cu130-amd64`, manifest `0237380b…`; **do not use** |
+| Original base image | `ds41h:r12-cu130-amd64`, manifest `fc2fba17…`; retained for rollback |
+
+The **current image has passed the live write-path guard and CUDA probe**.
+It is **not yet serving or validated for inference**. Do not call it production-ready.
+
+## 2. Resume here: live H200 status
+
+Saved after the corrected rollout:
+
+```text
+Namespace:  adeo
+Deployment: j-07894c12-b352-4ccb-a248-023acc041018
+Pod:        j-07894c12-b352-4ccb-a248-023acc041018-78c6bbd697-mtc2c
+Node:       adeo-gpu-03
+Replicas:   1, strategy Recreate
+Resources:  4 H200, TP=1, CPU 32, memory 500 GiB
+Shared RAM: /dev/shm memory emptyDir, 256 GiB
+Model:      DeepSeek-V4.1-Flash-1017, 476 GiB on a read-only PVC mount
+Context:    --max-model-len 524288
+Status:     Running, READY=false, restart count 0 at snapshot time
+Startup:    converted-weight-cache creation in /tmp/ds41h/wcache
+Progress:   59 GiB cache written, /dev/shm empty at 16:35:32Z
+Disk:       /tmp /dev/md1p1, approximately 692 GiB free at snapshot time
+Live proof: repeated attention and expert-cache `wcache built` messages
+```
+
+The real entrypoint output was:
+
+```text
+runtime_paths: uid=10000 targets=35 writable=34 exceptions=1 failures=0
+[startup] writable assertion passed (...); /dev/shm is a tmpfs mount
+[startup] building the converted-weight cache in /tmp/ds41h/wcache ...
+```
+
+**Weight conversion is in progress. EngineCore has not yet been accepted.**
+`Running` is not readiness. `/health`, `/v1/models`, real inference, CUDA-graph
+capture, loader evidence, and Engram population remain acceptance gates.
+
+## 3. Immediate safe commands
+
+```bash
+export KUBECONFIG=~/.kube/oicm-alain.conf
+export DEP=j-07894c12-b352-4ccb-a248-023acc041018
+
+kubectl -n adeo get deployment "$DEP" -o wide
+kubectl -n adeo get pods -l oip/app="$DEP" -o wide
+kubectl -n adeo logs deployment/"$DEP" --tail=300
+kubectl -n adeo get events --sort-by=.lastTimestamp
+
+# Only while the main container is running:
+kubectl -n adeo exec deployment/"$DEP" -- sh -c \
+  'du -sh /tmp/ds41h/wcache /dev/shm; cat /sys/fs/cgroup/memory.current; df -h /tmp /dev/shm'
+kubectl -n adeo exec deployment/"$DEP" -- \
+  python3 /app/runtime_paths.py assert \
+  --manifest /tmp/ds41h/tree/ds41h/fpr/build/prebuilt.env \
+  --env-file /tmp/ds41h/run/effective-env.txt \
+  --allow-root /tmp --allow-exact DS41H_ENGRAM_HOST_DIR=/dev/shm
+```
+
+Check the deployment's service and endpoint slice before an HTTP health test.
+Use an in-cluster service URL or a port-forward to the running pod. Do not infer
+readiness from process state. A successful gate requires all of:
+
+- `curl http://localhost:8080/health` returns HTTP 200 through port-forward.
+- `/v1/models` returns the expected served model name.
+- A bounded deterministic chat completion returns a numeric correct result.
+- Candidate and sparse-decoder optimized kernels are loaded, not stock fallback.
+- `route2_ext` and `moe_raw_ext` load from `/tmp/ds41h/tree`.
+- Engram tables for layers 1 and 14 are complete and registered.
+- A deliberate pod restart reaches healthy inference again.
+
+## 4. Failure playbook
+
+### A. A path says `FAIL ... outside the approved writable roots (/tmp)`
+
+- **Read-only input?** Name its precise semantics in `READ_ONLY_ENV` in
+  `runtime_paths.py`. Add a regression test to `test_runtime_paths.py`.
+- **Generated output?** Remap it into `/tmp` through the mirrored source/build
+  roots or its explicit output variable. Do not add `/app`, `/etc`, `/data-volume`
+  or `/srv/ds41h` to `--allow-root`.
+- Keep unrecognized generated-write variables rejected. A blanket outside-root
+  exception recreates the original defect.
+
+The first deployed rofix rejected nine genuine read-only inputs:
+
+```text
+ENGRAM_MODEL=/data-volume
+HF_HOME=/app/models/base_model
+LORA_DOWNLOAD_PATH=/app/models/loras
+MODEL_DOWNLOAD_PATH=/app/models/base_model
+NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca.crt
+PIP_CERT=/etc/ssl/certs/ca.crt
+PROJECTED_VOLUME_SERVICE_ACCOUNT_PATH=/projected-volume-lease-service-account/...
+REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca.crt
+SSL_CERT_FILE=/etc/ssl/certs/ca.crt
+```
+
+The current image classifies exactly those inputs read-only and validates
+normal generated-write targets. Its local exact-OICM-entrypoint test passed
+32 targets with zero failures and all 12 path tests. Its actual deployment
+passed 35 targets with zero failures.
+
+### B. `Read-only file system`, `Errno 30`, `lock`, `ccache`
+
+Inspect `prebuilt.env` **after** `scripts/env.sh` has run. That manifest overrides
+the initial writable cache settings. Reuse `runtime_paths.py`; do not maintain a
+list of extension names. Keep `CCACHE_DIR=/tmp/ds41h/home/cache/ccache`.
+
+### C. OOM or eviction
+
+- `/dev/shm` is **memory-backed**. Its 256 GiB counts inside the 500 GiB limit.
+- `/tmp` is disk-backed and has no ephemeral-storage quota in this deployment.
+- Read `/sys/fs/cgroup/memory.current` and `memory.peak`.
+- Inspect `kubectl describe pod` for OOMKilled versus ephemeral-storage eviction.
+- A converted-weight-cache rebuild happens after a pod replacement. The `/tmp`
+  volume is not persistent across pods.
+- Engram tables survive a container restart only while the same pod keeps its
+  memory-backed `emptyDir`. They do not survive a new pod.
+
+### D. Kernel source absent
+
+`pmf` is intentionally excluded because R12 does not ship `moe_route.cu`.
+The shipped switch set reports `pmf` and `pmf8` not required. Do not silently
+disable another required prefill path to make a loader test succeed.
+Check `build-native.sh` KNOWN_UNBUILDABLE notes and `verify-loaders.py`.
+
+## 5. Local evidence and running processes
+
+Workspace evidence, not a portable path on another machine:
+
+```text
+/home/jyao/ADEO/llm/crashlogs/ds41h-r12-rofix-20261209-live/
+```
+
+Important files:
+
+- `corrected-startup.log`: continuously captured live pod logs.
+- `current.log` and `current-attempt.log`: point-in-time pod log snapshots.
+- `input-correction-tests.log`: exact OICM-input startup plus all 12 passed tests.
+- `local-acceptance.log` and `local-acceptance/`: complete verification driver
+  and its startup, loader, restart, and rebuild results.
+
+The complete corrected-image verification **finished with `all checks passed`**.
+It shows patched candidates, sparse decode, all seven required engine loaders,
+no stock fallback, successful in-place rebuild and restart reuse. Full
+fingerprints: pass 1 `59 55 4 0`, pass 2 `59 59 0 0`, child `59 59 0 0`.
+These are artifacts, reused, rebuilt, missing. It does not cover optional
+`pmf`; its source is not included by R12 and it is not required by the switches.
+
+**Source-only overlay after `a6b3619f…`:** startup preserves
+`MODEL_DOWNLOAD_PATH` after `env.sh`, the driver reads
+`verify-oicm-inputs.env` in every role, and its subprocesses always import
+`/app/test_runtime_paths.py`. The full `a6b3619f…` image does not carry these
+last changes. Its empty-overlay contract passed with UID 10000 and a read-only
+root. Candidate `localhost/oicm/ds41h:r12-overlay-next-20261209` has passed
+real startup with the OICM-input fixture. Its full loader suite is still in
+progress in `next-source-acceptance.log`; it is not deployed.
+No new Harbor digest exists for this candidate.
+
+Local logs may contain a `FATAL` line from **expected negative tests**.
+Always read the final `all 12 tests passed` result rather than selecting a
+single line out of context.
+
+## 6. Extend the image without another full native build
+
+### Default: harness-only overlay
+
+Use `Dockerfile.overlay`. It inherits a preserved base, replaces known harness
+files, and does not rebuild the venv or CUDA kernels. The overlay make targets
+are in `../Makefile`.
+
+At the repository root:
+
+```bash
+cd examples
+make build-ds41h-r12-overlay \
+  DS41H_BASE=localhost/oicm/ds41h:r12-rofix-inputs-20261209-cu130-amd64 \
+  DS41H_PATCH_TAG=r12-next-cu130-amd64
+```
+
+From elsewhere, use `make -f examples/Makefile ...` in the repository root.
+`DS41H_BASE` may be a full `registry/...@sha256:...` reference. Pin a digest for
+another workstation.
+
+### Optional added files
+
+Create a `patches/` directory in this example directory:
+
+```text
+patches/
+  README.md             # purpose, source, assumptions, rollback
+  patch-site/           # optional additional importable Python modules
+  files/                # optional immutable read-only payloads
+```
+
+The entire optional context is copied to `/opt/ds41h/patches` in the image.
+Its `patch-site/` contents become `/opt/ds41h/patch-site`, which is included
+on `PYTHONPATH`. Files under the payload's `files/` directory are read-only
+inputs. Code that uses them must resolve that path explicitly.
+Do not write to read-only Python source directories in production.
+Generated files belong in `/tmp` or the named Engram `/dev/shm` location.
+
+For R12 `.cu`/`.cuh` source changes or compiled artifacts, extend an **image
+build stage**, not a production startup. Preserve timestamps and executable
+bits. Rebuild required artifacts before baking them. Then run the loader suite.
+
+### Validate, publish, deploy
+
+```bash
+export MODEL=/path/to/a/minimal/local/config/checkpoint-test
+export EXAMPLE=examples/ds41h-podman-r12-cu130-amd64
+
+podman build --no-cache --platform=linux/amd64 \
+  -t localhost/oicm/ds41h:r12-next-cu130-amd64 \
+  -f "$EXAMPLE/Dockerfile.readonly-fix" "$EXAMPLE"
+
+LOG_DIR=/tmp/ds41h-verify-next \
+  "$EXAMPLE/verify-runtime-paths.sh" \
+  localhost/oicm/ds41h:r12-next-cu130-amd64 "$MODEL"
+
+# Run all 12 tests inside the image, with adequate /tmp capacity:
+podman run --rm --read-only --user 10000:0 --cap-drop=ALL \
+  --security-opt no-new-privileges --tmpfs /tmp:rw,size=1G \
+  --entrypoint bash localhost/oicm/ds41h:r12-next-cu130-amd64 \
+  -c 'cd /app && python3 test_runtime_paths.py'
+
+make -f examples/Makefile push-ds41h-r12-overlay \
+  DS41H_PATCH_TAG=r12-next-cu130-amd64
+cat /tmp/ds41h-overlay-manifest-digest.txt
+make -f examples/Makefile verify-ds41h-r12-overlay-harbor \
+  DS41H_PATCH_TAG=r12-next-cu130-amd64
+```
+
+**Push directly over the corporate network. Do not use the MinIO relay by
+default.** `deliver-image.sh` remains an optional historical recovery path.
+
+Deploy the printed digest explicitly, not the mutable tag:
+
+```bash
+DS41H_DIGEST=sha256:<verified-manifest> bash \
+  ../devops-custom-models/deploy/AL_AIN/llm/deepseek/oicm1101-deploy-mod-deepseek-v4.1-flash-ds41h-h200x4.sh
+```
+
+The path above is relative to this example directory. From the shared workspace
+root, run the script by its full path. Its current default is the immutable
+`a6b3619f…` digest.
+
+The Make `build-ds41h-r12-overlay` target uses the same local alias as the full
+build for historical reasons. Set an explicit local image name in a manual build
+when publishing several candidates. Never adopt mutable `latest`.
+
+## 7. Source and deployment revision rules
+
+- R12 upstream commit: `9d6c9673ff42b770892dd8f5b29a5611c8bd370e`.
+- vLLM `0.32.0`, torch `2.13.0`, CUDA 13.0, GCC 13, sm_90a.
+- Four H200s controlled by one process. **TP remains 1.**
+- No upstream R12 source edits are present in this overlay.
+- The deployment script is the only authorized live deployment change.
+- Do not change unrelated model deployments.
+- Do not set `STARTUP_SKIP_CUDA_PROBE=1` or `STARTUP_STOP_AFTER=assert` in the
+  Deployment. Those are verification-only controls.
+- Commit the harness and deployment separately in their own repositories.
+- Bind a release to the tested local image ID **and** registry manifest digest.
+- Keep the old image digests for rollback. Do not mutate the published tag.
+
+Before committing, preserve the current live Specification and logs. Inspect
+both `git status` listings. **Unrelated modified GLM and Kimi scripts in the
+operations repository are excluded from this work.**
+
+Await these checks before calling the deployment accepted: Engram registration;
+`EngineCore` initialization; `/health`; model metadata; real inference; a
+working restart; NVLink peer access. Local optimized loaders have passed.

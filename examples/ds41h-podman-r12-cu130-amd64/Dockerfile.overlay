@@ -1,0 +1,38 @@
+# Extend a preserved R12 image without repeating the venv or native builds.
+#
+# Required build argument:
+#   BASE=localhost/oicm/ds41h:r12-rofix-inputs-20261209-cu130-amd64
+# Use a remote immutable digest for another workstation. Never use latest.
+#
+# Optional additional build context:
+#   --build-context patches=./patches
+# Its contents are copied to /opt/ds41h/patches, after the harness files.
+# Put importable Python extension modules in patch-site/ in that context.
+# For source or compiled-artifact changes, add a purpose-specific Dockerfile
+# stage to this overlay. Do not patch sources during a read-only production run.
+ARG BASE=localhost/oicm/ds41h:r12-rofix-inputs-20261209-cu130-amd64
+FROM ${BASE}
+
+USER root
+
+# This is the stable public overlay API. Do not add images or kernels here.
+# Keep new image code in the harness files or the optional patches context.
+COPY --chown=10000:0 --chmod=0755 startup.sh runtime.sh arg_normalizer.py \
+    engram_ensure.py runtime_paths.py verify-loaders.py /app/
+COPY --chown=10000:0 --chmod=0644 test_runtime_paths.py test_engram_ensure.py /app/
+
+COPY --from=patches / /opt/ds41h/patches/
+ENV PYTHONPATH=/app:/opt/ds41h/patch-site${PYTHONPATH:+:${PYTHONPATH}}
+RUN set -eux; \
+    mkdir -p /opt/ds41h/patch-site; \
+    if [ -d /opt/ds41h/patches/patch-site ]; then \
+        cp -a /opt/ds41h/patches/patch-site/. /opt/ds41h/patch-site/; \
+    fi; \
+    chown -R 10000:0 /opt/ds41h; \
+    chmod -R u=rwX,go=rX /opt/ds41h
+
+# The /tmp mount is for generated files and can hide local image content.
+# Added importable files therefore live outside /tmp and remain read-only.
+USER 10000
+ENTRYPOINT ["/app/startup.sh"]
+LABEL ai.ds41h.patch-overlay="v1"

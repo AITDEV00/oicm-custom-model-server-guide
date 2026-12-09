@@ -215,10 +215,27 @@ build-ds41h-r12-cu130: # Build the ds41h R12 OICM serving image (source build at
 	@podman build --platform=linux/amd64 -t oicm/ds41h:r12-cu130-amd64 -f $(DS41H_DIR)/Dockerfile $(DS41H_DIR)
 	@podman tag oicm/ds41h:r12-cu130-amd64 $(DS41H_IMAGE)
 
-# First publication goes through the MinIO relay, never a direct push. The
-# direct path re-uploads every layer uncompressed with 0% dedupe and this image
-# is much larger than the SGLang one.
-deliver-ds41h-r12-cu130: # Ship the ds41h R12 image to Al Ain Harbor via MinIO relay (idempotent, resumable)
+# Extend the exact local rofix image, or set BASE to an immutable Harbor digest.
+# PATCH_CONTEXT is optional. Put importable new Python modules in patch-site/.
+DS41H_BASE := localhost/oicm/ds41h:r12-rofix-inputs-20261209-cu130-amd64
+DS41H_PATCH_TAG := r12-next-cu130-amd64
+build-ds41h-r12-overlay: # Fast harness/Python overlay, no venv/native rebuild. See BUILD-STATUS.md
+	@podman build --platform=linux/amd64 \
+		--build-arg BASE=$(DS41H_BASE) --build-context patches=$(DS41H_DIR)/patches \
+		-t $(DS41H_IMAGE) -f $(DS41H_DIR)/Dockerfile.overlay $(DS41H_DIR)
+	@podman tag $(DS41H_IMAGE) localhost/oicm/ds41h:$(DS41H_PATCH_TAG)
+
+push-ds41h-r12-overlay: # Direct corporate-network push of a NEW overlay tag. Digest is printed
+	@podman push --tls-verify=false --digestfile /tmp/ds41h-overlay-manifest-digest.txt \
+		localhost/oicm/ds41h:$(DS41H_PATCH_TAG) registry.adeoaiengine.ecouncil.ae/$(DS41H_REPO):$(DS41H_PATCH_TAG)
+
+verify-ds41h-r12-overlay-harbor: # Compare the pushed overlay config and layer IDs against the local image
+	@$(DS41H_DIR)/verify-harbor.py --insecure-registry \
+		--image localhost/oicm/ds41h:$(DS41H_PATCH_TAG) --repo $(DS41H_REPO) --tag $(DS41H_PATCH_TAG)
+
+# Historical optional relay. Prefer the direct corporate-network targets below;
+# the user has explicitly selected that path. Delivery does not mutate configs.
+deliver-ds41h-r12-cu130: # Optional historical MinIO relay, for slow/off-site links only
 	@$(DS41H_DIR)/deliver-image.sh $(DS41H_IMAGE) $(DS41H_REPO) $(DS41H_TAG)
 
 # Recovery path only, when the relay is unavailable. Expect hours.

@@ -1,34 +1,51 @@
 #!/usr/bin/env python3
-"""Exercise the REAL loader paths a ds41h process runs, and report what was reused.
+"""Exercise the REAL loader paths a ds41h R12 process runs, and report what was reused.
 
 Why this exists
 ---------------
 An earlier version of the verification harness called the kernel entry points
-directly (`candidates.ext()`, `cuext.load(...)`). That proves the extension can be
-built, but not that the product sets it up: the API process installs an
-import-time patcher for stock vLLM (runtime/sitecustomize.py -> ds41h.hook), and
-only a patched module uses the optimized kernel. A direct call would pass even if
-the hook never installed, which is exactly the failure a read-only filesystem
-causes and hides.
+directly (`candidates.ext()`, `cuext.load(...)`). That proves the extension can
+be built, but not that the product sets it up. It also printed "all loader
+checks passed" when a required module was merely ABSENT from sys.modules -- a
+false success this module is written to avoid: every required load is either
+executed here or reported as a FAIL, never as an informational note.
 
-This module therefore drives the same entry points the server does:
+What "required" means
+---------------------
+The R12 profile (deploy/h200/native.env -> NATIVE_SW) decides which loaders run:
 
-  API side      `import ds41h.patch_core` installs the hook; importing stock
-                `vllm.model_executor.kernels.attention.dsa.candidate_blocks`
-                must come back PATCHED.
+  api/plugin side   runtime/sitecustomize.py installs ds41h.hook at interpreter
+                    start when DS41H=1; importing stock vLLM's candidate_blocks
+                    must come back PATCHED, and ds41h.candidates / ds41h.attn
+                    must load (these are the two the read-only image broke).
+  engine side       Engine.moe_x2()         ENG_MOE_X2=1
+                    Engine.moe_v4()         cfg.moe_v4 in h200_r11_dynk.env
+                    Engine.pmf()            ENG_PM_FUSED default 1
+                    v4_cabi.load()          "moe" in ENG_MIXED_CXX_PIECES
+                    mixed_cxx_head.ext()    ENG_MIXED_HEAD_PRECAPTURE=1
+                    mixed_cxx.ext()         the C++ mixed-step driver
+                    route2_ext / moe_raw_ext  Engine.__init__
+  and every one of these goes through torch.utils.cpp_extension, so each also
+  proves the writable build roots work.
 
-  Engine side   `Engine.moe_x2()` and `Engine._preload_moe()` load the routed-MoE
-                extensions through the engine's own code, with the shipped
-                NATIVE_SW switch set rather than a hand-copied flag list.
+Engine._preload_moe() itself needs a live Engine instance (GPU devices, a
+checkpoint, a configuration); on a host with no H200 its body cannot run. This
+module therefore calls the SAME per-extension loaders the method calls, in the
+same order, with the switch set derived from NATIVE_SW at run time -- not
+hardcoded, so a switch change re-routes the checks and an off switch is
+reported instead of silently skipped.
 
-It also fingerprints every prebuilt artifact before and after a load pass, so the
-report says which `.so` files were reused and which were rebuilt. Relocation makes
-a torch-managed extension rebuild once; a rebuild in the SECOND pass would mean
-the tree is not stable.
+Fingerprinting
+--------------
+Every `.so` under the mirrored build roots is fingerprinted (size, mtime,
+inode) before and after each pass -- the FULL set, not a subset, so a reuse
+claim can never be made from 17 of 60 files. Relocation makes a torch-managed
+extension rebuild once; a rebuild in the SECOND pass, or in a SECOND PROCESS,
+means the tree is not stable and every start would pay the compile cost again.
 
 Usage (inside the container, after startup.sh -- see verify-runtime-paths.sh):
 
-    verify-loaders.py --passes 2 --fingerprint /tmp/ds41h/fingerprint.json
+    verify-loaders.py [--passes N] [--fingerprint FILE] [--cross-process]
 
 Exit status is non-zero if any required loader fails or a stock fallback appears.
 """
@@ -36,12 +53,12 @@ Exit status is non-zero if any required loader fails or a stock fallback appears
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 
 FAILURES: list[str] = []
@@ -55,7 +72,7 @@ def fail(message: str) -> None:
 
 def note(message: str) -> None:
     NOTES.append(message)
-    print(f"     {message}", flush=True)
+    print(f"note {message}", flush=True)
 
 
 def ok(message: str) -> None:
@@ -63,83 +80,56 @@ def ok(message: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Artifact fingerprinting: what exists, and did its identity change?
+# Which engine loaders does THIS configuration require? Derived from the same
+# environment the engine reads (NATIVE_SW is exported by runtime.sh).
 # ---------------------------------------------------------------------------
-def fingerprint(paths: list[Path]) -> dict[str, dict[str, object]]:
-    """Record size, mtime and inode for every file, keyed by path."""
-    out: dict[str, dict[str, object]] = {}
-    for path in paths:
-        try:
-            st = path.stat()
-        except FileNotFoundError:
-            continue
-        out[str(path)] = {
-            "size": st.st_size,
-            "mtime": st.st_mtime_ns,
-            "ino": st.st_ino,
-        }
-    return out
+def required_engine_loaders() -> list[tuple[str, str]]:
+    """(key, description) for every engine loader the R12 switch set reaches."""
+    sw = dict(kv.split("=", 1) for kv in os.environ.get("NATIVE_SW", "").split()
+              if "=" in kv)
+    pieces = frozenset(x for x in sw.get("ENG_MIXED_CXX_PIECES", "").split(",") if x)
 
-
-def prebuilt_artifacts(manifest: Path, build_roots: list[Path]) -> list[Path]:
-    """Every `.so` the release ships, plus anything already in the build roots.
-
-    The manifest names the build directories the engine uses; the `.so` files
-    inside them are the prebuilt kernels. Scanning the roots as well catches an
-    extension the manifest does not name explicitly.
-    """
-    seen: set[Path] = set()
-    for root in build_roots:
-        if root.is_dir():
-            seen.update(p for p in root.rglob("*.so") if p.is_file())
-    for name in manifest_vars(manifest).values():
-        root = Path(name)
-        if root.is_dir():
-            seen.update(p for p in root.rglob("*.so") if p.is_file())
-    return sorted(seen)
-
-
-def manifest_vars(manifest: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    try:
-        text = manifest.read_text()
-    except FileNotFoundError:
-        return values
-    for line in text.splitlines():
-        line = line.strip()
-        if line.startswith("export "):
-            line = line[len("export "):]
-        if "=" not in line or line.startswith("#"):
-            continue
-        name, _, value = line.partition("=")
-        values[name.strip()] = value.strip().strip('"').strip("'")
-    return values
-
-
-def compare(before: dict, after: dict) -> tuple[list[str], list[str], list[str]]:
-    """Return (reused, rebuilt, missing) for the artifacts in `before`."""
-    reused, rebuilt, missing = [], [], []
-    for path, meta in before.items():
-        now = after.get(path)
-        if now is None:
-            missing.append(path)
-        elif now == meta:
-            reused.append(path)
+    req: list[tuple[str, str]] = []
+    if sw.get("ENG_MOE_X2") == "1":
+        req.append(("moe_x2", "Engine.moe_x2 (ENG_MOE_X2=1)"))
+    req.append(("moe_v4", "Engine.moe_v4 (cfg.moe_v4 in h200_r11_dynk.env)"))
+    if sw.get("ENG_PM_FUSED", "1") == "1":
+        # pm_fused builds from moe_route.cu + moe_prefill.cu, synced from the
+        # production ds41h/kernels. R12 SHIPS NO moe_route.cu (git ls-tree of
+        # the pin lists 8 kernel files, none of them moe_route.cu), so
+        # mpf_pm_fused is on the image build's KNOWN_UNBUILDABLE list and the
+        # build log records the same FileNotFoundError this check would raise.
+        # Required here only when the source actually exists -- otherwise the
+        # check would demand an artifact the release itself cannot produce.
+        deploy = Path(os.environ.get("DS41H_DEPLOY", "")) / "ds41h"
+        if (deploy / "kernels" / "moe_route.cu").is_file():
+            req.append(("pmf", "Engine.pmf (ENG_PM_FUSED default 1, moe_route.cu present)"))
         else:
-            rebuilt.append(path)
-    return sorted(reused), sorted(rebuilt), sorted(missing)
+            note(f"pmf not loadable on this pin: {deploy}/kernels/moe_route.cu "
+                 "is absent (documented KNOWN_UNBUILDABLE, same as the image build)")
+    if "moe" in pieces:
+        req.append(("moe_v4c", "v4_cabi.load (moe in ENG_MIXED_CXX_PIECES)"))
+    if sw.get("ENG_MIXED_HEAD_PRECAPTURE") == "1":
+        req.append(("mixed_head", "mixed_cxx_head.ext (ENG_MIXED_HEAD_PRECAPTURE=1)"))
+    if pieces:
+        req.append(("mixed_cxx", "mixed_cxx.ext (the C++ mixed-step driver)"))
+    req.append(("route2_ext", "Engine.__init__ route2_ext"))
+    req.append(("moe_raw_ext", "Engine.__init__ moe_raw_ext (bench.build_extr)"))
+
+    off = []
+    if sw.get("ENG_G6") != "1":
+        off.append("g6 (ENG_G6 off)")
+    if not (sw.get("ENG_PF_ACT8") == "1" and sw.get("ENG_PF_ACT8_DEC", "23") not in ("", "0")):
+        off.append("pmf8 (ENG_PF_ACT8/PF_ACT8_DEC off)")
+    if off:
+        note(f"not required by this switch set: {', '.join(off)}")
+    return req
 
 
 # ---------------------------------------------------------------------------
-# Pass 1/2: API side -- the import-time patcher must patch the stock modules.
+# API side: the import-time patcher must patch the stock modules.
 # ---------------------------------------------------------------------------
-def api_pass(expect: dict[str, bool]) -> None:
-    """Import stock vLLM modules and assert the hook patched them.
-
-    `patch_core` installs the ds41h import hook when it is imported with DS41H=1,
-    which is what runtime/sitecustomize.py does at interpreter start. Importing
-    the stock module afterwards must return a wrapped function.
-    """
+def api_pass() -> None:
     print("--- API side: import-time patcher", flush=True)
     try:
         import ds41h.patch_core as patch_core
@@ -152,9 +142,6 @@ def api_pass(expect: dict[str, bool]) -> None:
     if not enabled:
         fail("the hook reports no enabled components; every flag is off")
 
-    from ds41h import candidates  # noqa: F401  (imported for its side effects)
-
-    # The decisive check: the STOCK module must carry the ds41h wrapper.
     checks = {
         "vllm.model_executor.kernels.attention.dsa.candidate_blocks": (
             "select_candidate_blocks", "apply_candidate_mask"),
@@ -170,10 +157,9 @@ def api_pass(expect: dict[str, bool]) -> None:
             if attribute is None:
                 fail(f"{module_name}.{function} is missing")
                 continue
-            patched = bool(getattr(attribute, "_ds41h", False))
-            if expect.get(function, True) and not patched:
+            if not bool(getattr(attribute, "_ds41h", False)):
                 fail(f"{module_name}.{function} is NOT patched; the stock kernel would run")
-            elif patched:
+            else:
                 ok(f"{module_name}.{function} patched")
 
     applied = patch_core.ACTIVE
@@ -181,13 +167,16 @@ def api_pass(expect: dict[str, bool]) -> None:
     if not applied:
         fail("no component recorded an applied patch; the hook did nothing")
 
-    # The API process also builds its own extensions through cuext.
     for module_name, attribute, label in (
         ("ds41h.candidates", "ext", "ds41h_candidates"),
         ("ds41h.attn", "ext", "ds41h_sparse_decode"),
     ):
-        module = __import__(module_name, fromlist=[attribute])
-        loader = getattr(module, attribute)
+        try:
+            module = __import__(module_name, fromlist=[attribute])
+            loader = getattr(module, attribute)
+        except Exception as exc:  # noqa: BLE001
+            fail(f"{label}: cannot import {module_name}.{attribute}: {exc!r}")
+            continue
         started = time.time()
         try:
             extension = loader()
@@ -198,106 +187,205 @@ def api_pass(expect: dict[str, bool]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Pass 1/2: engine side -- the engine's own methods, with the shipped switches.
+# Engine side: every loader listed in required_engine_loaders() is REQUIRED.
 # ---------------------------------------------------------------------------
-def engine_pass() -> None:
-    print("--- engine side: Engine's own loader methods", flush=True)
-    try:
-        import types
+def engine_pass(required: list[tuple[str, str]]) -> None:
+    print("--- engine side: the engine's own loader methods", flush=True)
+    import types
 
+    phys = Path(os.environ["PHYS_ROOT"])
+    for extra in (phys, phys / "kernels", phys / "kernels/moe_stream",
+                  phys / "kernels/moe_v4", phys / "engine/mixed_cxx"):
+        sys.path.insert(0, str(extra))
+
+    loaded: dict[str, str] = {}
+    tree = str(Path(os.environ["DS41H_RUNTIME_TREE"]))
+
+    def _record(key: str, description: str, paths: list[str]) -> None:
+        if any(not p.startswith(tree) for p in paths):
+            fail(f"{key} loaded outside the writable tree: {paths}")
+            return
+        loaded[key] = " ".join(paths)
+        # The FULL module path is the evidence; the short key is for the report.
+        ok(f"{description}: {' '.join(paths)}")
+
+    try:
         from engine.engine import Engine
     except Exception as exc:  # noqa: BLE001
         fail(f"cannot import engine.engine: {exc!r}")
         return
 
-    started = time.time()
-    try:
-        extension = Engine.moe_x2(types.SimpleNamespace(log=print))
-    except Exception as exc:  # noqa: BLE001
-        fail(f"Engine.moe_x2 failed: {exc!r}")
-        return
-    print(f"LOAD moe_x2 {extension.__file__} {time.time() - started:.1f}s", flush=True)
-
-    for name in ("route2_ext", "moe_raw_ext", "moe_v4"):
-        module = sys.modules.get(name)
-        if module is None:
-            note(f"{name} was not preloaded by Engine.moe_x2 on this path")
+    for key, description in required:
+        started = time.time()
+        try:
+            if key == "moe_x2":
+                ext = Engine.moe_x2(types.SimpleNamespace(log=print))
+                _record(key, description, [ext.__file__])
+            elif key == "moe_v4":
+                api, route = Engine.moe_v4(types.SimpleNamespace(log=print))
+                _record(key, description, [api.__file__, route.__file__])
+            elif key == "pmf":
+                # Engine.pmf() calls self.prod_moe() first, which needs a real
+                # engine (it patches production's ds41h.moe). The stand-in
+                # reproduces what prod_moe returns for the Fused constructor:
+                # the ds41h.moe module PM, with production's env applied the
+                # same way (DS41H_MOE_DEC=1, DS41H_MOE_DEC_CFG=0x55).
+                for k, v in (("DS41H_MOE_DEC", "1"), ("DS41H_MOE_DEC_CFG", "0x55")):
+                    os.environ.setdefault(k, v)
+                import ds41h
+                dt = os.environ.get("DS41H_DEPLOY",
+                                   os.path.dirname(os.environ["PHYS_ROOT"])) + "/ds41h"
+                if dt not in list(ds41h.__path__):
+                    ds41h.__path__.append(dt)
+                from ds41h import moe as PM
+                from moe_prefill import pm_fused
+                obj = pm_fused.Fused(PM)
+                path = getattr(getattr(obj, "e", obj), "__file__", None) \
+                    or str(getattr(obj, "__file__", obj))
+                _record(key, description, [path])
+            elif key == "moe_v4c":
+                import v4_cabi
+                api, route = v4_cabi.load()
+                _record(key, description, [api.__file__, route.__file__])
+            elif key == "mixed_head":
+                import mixed_cxx_head
+                _record(key, description, [mixed_cxx_head.ext().__file__])
+            elif key == "mixed_cxx":
+                import mixed_cxx
+                _record(key, description, [mixed_cxx.ext().__file__])
+            elif key == "route2_ext":
+                from torch.utils.cpp_extension import load
+                ext = load(name="route2_ext",
+                           sources=[str(phys / "kernels/moe_stream/route2.cu")],
+                           verbose=False,
+                           extra_cuda_cflags=["-O3", "-std=c++17",
+                                              "-gencode=arch=compute_90a,code=sm_90a",
+                                              "--expt-relaxed-constexpr"])
+                _record(key, description, [ext.__file__])
+            elif key == "moe_raw_ext":
+                import bench
+                ext = bench.build_extr()
+                _record(key, description, [ext.__file__])
+            else:
+                fail(f"unknown required loader key {key!r}")
+                continue
+        except Exception as exc:  # noqa: BLE001
+            # The full traceback tail is part of the evidence: a bare
+            # "FileNotFoundError" names no file and cannot be acted on.
+            tail = "".join(traceback.format_exception(exc)[-4:]).strip()
+            fail(f"{description} raised {exc!r}\n{tail}")
             continue
-        print(f"LOAD {name} {getattr(module, '__file__', '?')}", flush=True)
+        print(f"     {key} in {time.time() - started:.1f}s", flush=True)
+
+    missing = [key for key, _ in required if key not in loaded]
+    if missing:
+        fail(f"required engine loaders did not load: {', '.join(missing)}")
 
 
 # ---------------------------------------------------------------------------
-# A rebuild must land inside the writable tree, never in the image.
+# Fingerprinting: the FULL artifact set, and did any identity change?
 # ---------------------------------------------------------------------------
-def check_tree(prebuilt_roots: list[Path], writable_root: Path) -> None:
-    for root in prebuilt_roots:
-        if not str(root).startswith(str(writable_root)):
-            fail(f"prebuilt root {root} is outside the writable tree {writable_root}")
-    ok(f"every prebuilt root is under {writable_root}")
+def fingerprint(paths: list[Path]) -> dict[str, dict[str, object]]:
+    out: dict[str, dict[str, object]] = {}
+    for path in paths:
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            continue
+        out[str(path)] = {"size": st.st_size, "mtime": st.st_mtime_ns, "ino": st.st_ino}
+    return out
 
 
-def module_hash(module_name: str) -> str:
-    try:
-        module = __import__(module_name, fromlist=["__file__"])
-    except Exception:  # noqa: BLE001
-        return "?"
-    path = Path(getattr(module, "__file__", "") or "")
-    if not path.is_file():
-        return "?"
-    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+def tree_artifacts() -> list[Path]:
+    """Every `.so` under the mirrored build roots -- the full set, not a subset."""
+    tree = Path(os.environ["DS41H_RUNTIME_TREE"])
+    roots = [
+        tree / "ds41h/fpr/build",
+        tree / "ds41h/fpr/engine/build",
+        tree / "ds41h/fpr/kernels",
+        tree / "ds41h/fpr/core",
+        tree / "ds41h/build",
+        tree / "ds41h/packages",
+    ]
+    seen: set[Path] = set()
+    for root in roots:
+        if root.is_dir():
+            seen.update(p for p in root.rglob("*.so") if p.is_file())
+    return sorted(seen)
+
+
+def compare(before: dict, after: dict) -> tuple[list[str], list[str], list[str]]:
+    reused, rebuilt, missing = [], [], []
+    for path, meta in before.items():
+        now = after.get(path)
+        if now is None:
+            missing.append(path)
+        elif now == meta:
+            reused.append(path)
+        else:
+            rebuilt.append(path)
+    return sorted(reused), sorted(rebuilt), sorted(missing)
+
+
+# ---------------------------------------------------------------------------
+# Cross-process stability: a SECOND PROCESS must reuse the same artifacts.
+# The tree lives on the /tmp mount, so this is what a container restart does.
+# The parent starts THIS file again with --passes 1 and VERIFY_LOADERS_CHILD=1;
+# that run is a fresh interpreter whose single pass is the measurement. A
+# rebuild there fails the run.
+# ---------------------------------------------------------------------------
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--passes", type=int, default=2,
-                        help="how many loader passes to run (default 2)")
-    parser.add_argument("--fingerprint", type=Path, default=None,
-                        help="write the artifact fingerprint report here")
-    parser.add_argument("--manifest", type=Path, default=None,
-                        help="prebuilt.env whose build directories to scan")
+    parser.add_argument("--passes", type=int, default=2)
+    parser.add_argument("--fingerprint", type=Path, default=None)
+    parser.add_argument("--cross-process", action="store_true",
+                        help="also run one pass in a second interpreter")
     args = parser.parse_args(argv[1:])
 
-    repo = Path(os.environ["DS41H_REPO"])
-    writable_root = Path(os.environ.get("DS41H_RUNTIME_TREE", "/tmp/ds41h/tree"))
-    manifest = args.manifest or Path(os.environ.get(
-        "PREBUILT_MANIFEST", str(repo / "fpr/build/prebuilt.env")))
+    is_child = os.environ.get("VERIFY_LOADERS_CHILD") == "1"
 
-    build_roots = [Path(value) for value in manifest_vars(manifest).values()]
-    build_roots += [repo / "fpr/build/torch_extensions",
-                    repo / "fpr/engine/build"]
-    build_roots = [p for p in build_roots if p.is_dir()]
+    required = required_engine_loaders()
+    print(f"required engine loaders for this switch set: "
+          f"{', '.join(key for key, _ in required)}", flush=True)
 
-    print(f"manifest: {manifest}", flush=True)
-    print(f"build roots: {len(build_roots)}", flush=True)
-    check_tree(build_roots, writable_root)
-
-    report: dict[str, object] = {"passes": []}
-    before = fingerprint(prebuilt_artifacts(manifest, build_roots))
-    print(f"artifacts before pass 1: {len(before)}", flush=True)
+    report: dict[str, object] = {"passes": [], "required": [k for k, _ in required]}
+    before = fingerprint(tree_artifacts())
+    print(f"artifacts under the mirrored build roots: {len(before)}", flush=True)
 
     for index in range(1, args.passes + 1):
         print(f"=== pass {index}/{args.passes}", flush=True)
         started = time.time()
-        api_pass({})
-        engine_pass()
-        after = fingerprint(prebuilt_artifacts(manifest, build_roots))
+        api_pass()
+        engine_pass(required)
+        after = fingerprint(tree_artifacts())
         reused, rebuilt, missing = compare(before, after)
-        print(f"     reused={len(reused)} rebuilt={len(rebuilt)} missing={len(missing)}",
-              flush=True)
+        label = f"child-pass {index}" if is_child else f"pass {index}"
+        print(f"     [{label}] artifacts={len(before)} reused={len(reused)} "
+              f"rebuilt={len(rebuilt)} missing={len(missing)}", flush=True)
         for path in rebuilt:
             print(f"     REBUILT {path}", flush=True)
         for path in missing:
-            fail(f"artifact disappeared: {path}")
+            fail(f"[{label}] artifact disappeared: {path}")
         if index > 1 and rebuilt:
             fail(f"pass {index} rebuilt {len(rebuilt)} artifact(s); the tree is not stable")
         report["passes"].append({
-            "index": index,
-            "seconds": round(time.time() - started, 2),
-            "reused": reused,
-            "rebuilt": rebuilt,
-            "missing": missing,
-        })
+            "index": label, "seconds": round(time.time() - started, 2),
+            "artifacts": len(before), "reused": reused, "rebuilt": rebuilt,
+            "missing": missing})
         before = after
+
+    if args.cross_process and not is_child:
+        env = dict(os.environ)
+        env["VERIFY_LOADERS_CHILD"] = "1"
+        child = subprocess.run(
+            [sys.executable, os.path.abspath(__file__), "--passes", "1",
+             "--cross-process", "--fingerprint", "/tmp/ds41h/fingerprint-child.json"],
+            env=env, capture_output=False)
+        if child.returncode != 0:
+            fail(f"the cross-process pass failed (rc={child.returncode}); "
+                 f"a second interpreter cannot use the prepared tree")
 
     report["failures"] = FAILURES
     report["notes"] = NOTES
@@ -310,7 +398,7 @@ def main(argv: list[str]) -> int:
         for message in FAILURES:
             print(f"  - {message}", flush=True)
         return 1
-    print("\nall loader checks passed", flush=True)
+    print("\nall required loaders loaded from the writable tree; no failures", flush=True)
     return 0
 
 
