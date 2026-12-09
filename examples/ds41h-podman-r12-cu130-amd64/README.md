@@ -253,7 +253,7 @@ failed start-up.
   their contribution to the image filesystem unless old blobs are garbage-collected.
   The tree is built as root with normal
   `0644`/`0755` modes, which uid 10000 can read; `startup.sh` re-points every
-  writable path (`DS41H_HOME`, all caches, `PHYS_WCACHE` on the PVC) away from
+  writable path (`DS41H_HOME`, all caches, `PHYS_WCACHE`) away from
   `/srv/ds41h`. Step 9 **fails the build** if any path under `/srv/ds41h` stops
   being world-readable.
 - **`xgrammar` is skipped once built.** `build_native.sh` recompiles every `.cc`
@@ -344,7 +344,7 @@ trade-off, not a cosmetic one; keep `WARM=0` in Kubernetes.
 | `MODEL_DOWNLOAD_FOLDER` / `MODEL` | `MODEL`, `DS41H_MODEL_DIR` | Either spelling; the PVC directory holding `config.json` |
 | `NUM_GPUS` | — | Informational. The engine is **TP=1** and owns all four GPUs |
 | `EXTRA_ARGS` | `EXTRA` (tail of the `vllm serve` argv) | Normalised, filtered, then appended |
-| `PVC_PATH` / `INIT_CONTAINER_USE_PVC` | base for the weight cache | `WEIGHTS=auto` builds it on the PVC |
+| `PVC_PATH` / `INIT_CONTAINER_USE_PVC` | model volume | Supplies `MODEL`; inference artifacts never write to it |
 | `MODEL_ID` | served model name | Default `deepseek-v41-flash-h200` |
 | — | `NATIVE_SEATS=256` | From `native.env` |
 | — | `FPR_DYN_K=1` | From `NATIVE_SW`; override with `FPR_DYN_K_OVERRIDE` |
@@ -409,10 +409,11 @@ measurement, not left running.
 
 ### First start is long
 
-On a cold PVC the weight cache is built from the checkpoint (CPU only, tens of
+On a cold start the weight cache is built from the checkpoint (CPU only, tens of
 minutes). The `startupProbe` in the example allows up to two hours
 (`failureThreshold: 120` × `periodSeconds: 60`) so a slow but healthy boot is
-not killed. Subsequent starts reuse the PVC cache.
+not killed. The cache lives under `/tmp`, so it is reused for the life of the
+container and rebuilt when the container is.
 
 ### Startup checks
 
@@ -567,14 +568,49 @@ Report the two TTFT numbers, not the fact that the flag parsed.
 | `Dockerfile` | Source build at the pinned commit, toolchain, third-party staging, venv, native stack, OICM user |
 | `build-in-image.sh` | `source` + `venv` stages (below the source layer) |
 | `build-native.sh` | native stack, one step per invocation, persisted after each (COPYed after the venv layer) |
-| `startup.sh` | OICM entrypoint: volume/model discovery, caches to `/tmp`, CUDA forward-compat, site.env, weight cache, `/dev/shm` check, EXTRA_ARGS normalisation |
+| `startup.sh` | OICM entrypoint: volume/model discovery, caches to `/tmp`, CUDA forward-compat, writable runtime tree, site.env, writable-location assertion, weight cache, `/dev/shm` check, EXTRA_ARGS normalisation |
 | `runtime.sh` | ds41h launch: sources `site.env` + `native.env`, exports the R12 switch set, translates OICM env, filters parallel flags, `exec`s `serve_fpr.sh` |
+| `runtime_paths.py` | Single owner of the writable-path mapping: copies the build roots to `/tmp`, remaps the generated manifest, and asserts every write target |
+| `test_runtime_paths.py` | Tests for that mapping, the copy fidelity and the value that survives the launch chain |
+| `Dockerfile.readonly-fix` | Harness-only layer over the release image (no rebuild of venv or native stack) |
 | `arg_normalizer.py` | Shared stdlib normaliser for `EXTRA_ARGS` (same file as the SGLang examples) |
 | `deployment-example.yaml` | Example Deployment with the 256 GiB memory-backed `shm`, 4 GPUs, one replica |
 | `nvlink-preflight.sh` | Read-only peer-access / NVLink check to run before the engine starts |
 | `deliver-image.sh` | MinIO relay publisher (oci-dir → S3 → in-cluster `ctr` push) |
 | `verify-harbor.py` | Read-only Harbor verifier (config `rootfs.diff_ids` vs local) |
 | `img-staging-pod.yaml` | In-cluster staging pod for the relay |
+
+## Writable runtime tree
+
+The container root filesystem is read-only, so `/srv/ds41h` can never be
+written. The release still compiles into directories **inside** that tree and
+records them in `fpr/build/prebuilt.env`, which `scripts/serve_fpr.sh` sources
+**after** `scripts/env.sh` — so its values win over every cache variable
+`env.sh` sets. PyTorch creates a `lock` file in the build directory before its
+up-to-date check, so a read-only build directory fails with
+`OSError [Errno 30]` even when a valid prebuilt `.so` is present.
+
+`runtime_paths.py` is the single owner of that mapping. It copies the roots that
+can receive build output (`ds41h/`, `build/native/`) into `/tmp/ds41h/tree`,
+preserving mtimes, permissions and symbolic links, then rewrites every absolute
+reference to them in the generated manifests. One prefix rule therefore covers
+every build directory the release derives — including ones added later, such as
+`C1M_WIDE_BUILD`, the `c1d3` lane builds or `MOE_X2_BUILD` — instead of a list of
+extension names that drifts from the code. The interpreter, the venv and the
+pinned sources are never written, so they stay read-only and are not copied.
+
+The copy is keyed by the image's `DS41H_COMMIT`: a restart reuses it, an image
+change rebuilds it. `startup.sh` runs the assertion before the weight conversion,
+so a read-only output is reported in seconds instead of after tens of minutes of
+CPU work.
+
+**Cost.** Four extensions managed by torch's own loader (`route2_ext`,
+`ds41h_candidates`, `ds41h_sparse_decode`, `moe_raw_ext`) recompile once per
+container, because they pass no `build_directory` and torch therefore maps
+`TORCH_EXTENSIONS_DIR` directly; `FPR_FAST_SO_LOAD` cannot short-circuit them and
+the mirrored source path changes their command line. The other 54 prebuilt `.so`
+files, and every kernel with an explicit build directory, are reused. The
+mirrored tree is ~333 MB and appears once per container.
 
 ## Known limits
 
@@ -588,8 +624,20 @@ Report the two TTFT numbers, not the fact that the flag parsed.
   `${DS41H_BUILD}/b2a_r9` while `build_native.sh` writes `b2a`; nothing in the
   tree creates `b2a_r9`. The image creates the symlink rather than editing
   `native.env` (which ships as-is).
-- **The first start builds the weight cache.** On a cold PVC that is tens of
-  minutes of CPU work before the engine starts.
+- **The first start builds the weight cache.** That is tens of minutes of CPU
+  work before the engine starts. The cache is generated output, so it lives under
+  `/tmp` and is rebuilt when the container is; the model volume stays read-only
+  for inference artifacts.
 - **Inactive flags in the shipped configuration may reference kernels not
   included in this tree** (upstream README "Known limits"). The R12 profile is
   the supported path.
+
+## Failure modes this image reports
+
+| Symptom | Cause | Where it is reported |
+|---|---|---|
+| `OSError [Errno 30]` on a `…/lock` path | A build directory resolved under the read-only image | `runtime_paths.py assert`, before the weight conversion |
+| `extension unavailable; keeping stock kernels` | `ds41h_candidates` could not load | Engine log; the image must not report it |
+| `keeping stock FlashMLA decode` | `ds41h_sparse_decode` could not load | Engine log; the image must not report it |
+| `PermissionError` creating a `/tmp` state directory | An image baked a root-owned entry under `/tmp`, masking the emptyDir | The Dockerfile assertion, at build time |
+| `RuntimeError: Engine core initialization failed` | Any of the above reached `EngineCore` | `vllm serve` log |

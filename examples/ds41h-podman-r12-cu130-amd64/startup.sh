@@ -128,12 +128,11 @@ mkdir -p "$DS41H_HOME" "$UV_CACHE_DIR" "$PIP_CACHE_DIR" "$DG_JIT_CACHE_DIR" \
 # writable. HF_HOME is only used for tokenizer/config reads on an air-gapped
 # cluster; TMPDIR must be local ext4 because vLLM builds UNIX sockets in it.
 #
-# TORCH_EXTENSIONS_DIR is deliberately NOT redirected. The image prebuilt every
-# JIT extension into $REPO/fpr/build/torch_extensions and recorded that absolute
-# path in prebuilt.env, which serve_fpr.sh sources after env.sh. Letting env.sh
-# point TORCH_EXTENSIONS_DIR at /tmp would make the engine rebuild ~30 CUDA
-# extensions on the GPUs at first start; prebuilt.env's value wins for that
-# reason and only needs READ access.
+# TORCH_EXTENSIONS_DIR is NOT set here, on purpose. The final value is decided
+# below by the runtime-tree mapping, because env.sh assigns it with a plain
+# `=` and serve_fpr.sh then sources fpr/build/prebuilt.env on top of that. A
+# value set at this point would be overwritten by both, so it would only look
+# correct. Section 8 is the single place that decides where build output goes.
 
 # --- 6. Air-gap ----------------------------------------------------------------
 export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
@@ -203,39 +202,64 @@ else
     fi
 fi
 
-# --- 8. site.env ---------------------------------------------------------------
-# The image ships deploy/h200/site.env with build-time tool paths. Here it is
-# RE-GENERATED so the runtime paths are the container's: model on the PVC, TLS
-# unused, key file unused, weight cache on the PVC so it survives a pod restart.
+# --- 8. Writable runtime tree --------------------------------------------------
+# The container root filesystem is read-only, so /srv/ds41h can never be written.
+# The release nevertheless compiles into directories inside that tree and records
+# them in fpr/build/prebuilt.env, which serve_fpr.sh sources AFTER scripts/env.sh
+# (so its values win over every cache env.sh sets). PyTorch creates a `lock` file
+# in a build directory before its up-to-date check, which fails with
+# OSError [Errno 30] even when a valid prebuilt .so is already there.
 #
-# PHYS_WCACHE placement matters. The converted-weight cache is ~16 GB and is
-# built from the checkpoint; on /tmp it would be rebuilt on every restart. On
-# the PVC it is built once. WCACHE=tmp forces /tmp (for a throwaway benchmark).
-REPO="${DS41H_REPO:?DS41H_REPO is set by the Dockerfile}"
+# runtime_paths.py owns that mapping: it copies the roots that can receive build
+# output into a writable tree under /tmp and rewrites every absolute reference to
+# them in the generated manifests. Its output is a set of shell assignments, so
+# the mapping has exactly one definition and this script only consumes it.
+IMAGE_HOME="${DS41H_IMAGE_HOME:-/srv/ds41h}"
+RUNTIME_TREE="${DS41H_RUNTIME_TREE:-/tmp/ds41h/tree}"
+RUNTIME_PATHS=/app/runtime_paths.py
+[ -f "${RUNTIME_PATHS}" ] || fatal "missing ${RUNTIME_PATHS}"
+
+# The stamp is the immutable release identity. A restart after an image change
+# rebuilds the copy instead of running against stale sources.
+_remap=$(python3 "${RUNTIME_PATHS}" mirror \
+            --image-root "${IMAGE_HOME}" \
+            --dest-root "${RUNTIME_TREE}" \
+            --stamp-file "${IMAGE_HOME}/DS41H_COMMIT" \
+            --emit "DS41H_REPO=${IMAGE_HOME}/ds41h" \
+            --emit "DS41H_BUILD=${IMAGE_HOME}/build/native" \
+            --emit "TORCH_EXTENSIONS_DIR=${IMAGE_HOME}/ds41h/fpr/build/torch_extensions" \
+            --emit "IDX2F_BUILD=${IMAGE_HOME}/ds41h/fpr/engine/build/idx2f" \
+            --emit "MOE_V4_BUILD=${IMAGE_HOME}/ds41h/fpr/engine/build/moe_v4") \
+    || fatal "cannot prepare the writable runtime tree ${RUNTIME_TREE}"
+eval "${_remap}"
+export DS41H_REPO DS41H_BUILD TORCH_EXTENSIONS_DIR IDX2F_BUILD MOE_V4_BUILD
+export DS41H_RUNTIME_TREE="${RUNTIME_TREE}"
+say "runtime tree: ${RUNTIME_TREE} (repo ${DS41H_REPO})"
+
+# --- 9. site.env ---------------------------------------------------------------
+# The image ships deploy/h200/site.env with build-time tool paths. Here it is
+# RE-GENERATED from the mapped tree, so every path the engine reads is either the
+# read-only image (interpreter, venv, checkpoint) or the writable tree.
+#
+# PHYS_WCACHE is the converted-weight cache (~16 GB). It is generated output, so
+# it lives under /tmp: the model volume is the platform's read-only delivery
+# point and must not receive inference artifacts. The cost is that it is rebuilt
+# on a cold container; that is a startup-time cost, not a correctness defect.
+REPO="${DS41H_REPO}"
 SITE_ENV="${SITE_ENV:-/tmp/ds41h/site.env}"
-WCACHE="${PHYS_WCACHE:-}"
-if [ -z "${WCACHE}" ]; then
-    if [ "${WCACHE_LOCATION:-pvc}" = "tmp" ]; then
-        WCACHE=/tmp/ds41h/wcache
-    elif [ -d "${BASE_PATH}" ] && [ -w "${BASE_PATH}" ]; then
-        WCACHE="${BASE_PATH}/ds41h-wcache"
-    else
-        say "WARNING: PVC ${BASE_PATH} not writable; the weight cache lands in /tmp and is rebuilt each restart"
-        WCACHE=/tmp/ds41h/wcache
-    fi
-fi
-export PHYS_WCACHE="${WCACHE}"
-mkdir -p "${PHYS_WCACHE}" 2>/dev/null || say "WARNING: cannot create PHYS_WCACHE=${PHYS_WCACHE}"
+PHYS_WCACHE="${PHYS_WCACHE:-/tmp/ds41h/wcache}"
+export PHYS_WCACHE
+mkdir -p "${PHYS_WCACHE}" || fatal "cannot create PHYS_WCACHE=${PHYS_WCACHE}"
 
 cat > "${SITE_ENV}" <<EOF
 # Generated by /app/startup.sh -- container runtime paths.
-export DS41H_HOME=${DS41H_HOME:-/srv/ds41h}
+export DS41H_HOME=${DS41H_HOME}
 export DS41H_REPO=${REPO}
-export VIRTUAL_ENV=${VIRTUAL_ENV:-/srv/ds41h/venv}
+export VIRTUAL_ENV=${VIRTUAL_ENV}
 export MODEL=${MODEL}
 export DS41H_MODEL_DIR=${MODEL}
 export PHYS_WCACHE=${PHYS_WCACHE}
-export DS41H_BUILD=${DS41H_BUILD:-/srv/ds41h/build/native}
+export DS41H_BUILD=${DS41H_BUILD}
 export DS41H_RUN=${DS41H_RUN}
 export DS41H_LOGS=${DS41H_LOGS}
 export MAX_JOBS=${MAX_JOBS:-8}
@@ -245,72 +269,31 @@ export AUTH_CONFIG=${AUTH_CONFIG:-/tmp/ds41h/endpoint_auth.yaml}
 export SERVED_MODEL_NAME=${SERVED_MODEL_NAME:-deepseek-v41-flash-h200}
 export NATIVE_FE=${NATIVE_FE:-cxx}
 export FRONTEND_BIN=${FRONTEND_BIN:-${REPO}/frontend_cxx/build/frontend_cxx}
-export FE_WEBP_LIB_DIR=${VIRTUAL_ENV:-/srv/ds41h/venv}/lib/python3.12/site-packages/pillow.libs
+export FE_WEBP_LIB_DIR=${VIRTUAL_ENV}/lib/python3.12/site-packages/pillow.libs
 export FE_IO_THREADS=${FE_IO_THREADS:-4}
 export SWITCH_BLOCK_UTC=
 EOF
 export SITE_ENV
 say "site.env: ${SITE_ENV}"
 
-# --- 9. Writable-tree preflight ------------------------------------------------
-# The image prebuilt every JIT extension and sets FPR_FAST_SO_LOAD=1, so the
-# normal path never writes into the source tree. A loader that misses the fast
-# path (a new configuration flag, a source touched after the build) would try to
-# create its build directory inside the READ-ONLY tree and fail minutes into GPU
-# init with an opaque OSError.
-#
-# Rather than silently copying gigabytes on every start, this checks the paths
-# the loaders actually use and reports precisely. MIRROR=1 opts into a writable
-# copy of the tree in /tmp as a safety net.
-if [ "${MIRROR:-0}" = 1 ]; then
-    _mirror=/tmp/ds41h/tree
-    if [ ! -d "${_mirror}/fpr" ]; then
-        say "MIRROR=1 -> copying the source tree to ${_mirror} (writable safety net)"
-        rm -rf "${_mirror}"
-        cp -a "${REPO}" "${_mirror}"
-    fi
-    # prebuilt.env records ABSOLUTE build paths, so it keeps pointing at the
-    # read-only originals. That is correct: those artifacts only need reading.
-    export DS41H_REPO="${_mirror}"
-    REPO="${_mirror}"
-    say "DS41H_REPO -> ${_mirror}"
-fi
-
-_unwritable=""
-_check_dir() {
-    [ -e "$1" ] || { _unwritable="${_unwritable} $1(absent)"; return; }
-    [ -w "$1" ] || _unwritable="${_unwritable} $1"
-}
-# The directories the loaders use, read from the file the release generates
-# rather than from a hardcoded list: prebuilt.env names IDX2F_BUILD,
-# MOE_V4_BUILD and TORCH_EXTENSIONS_DIR with ABSOLUTE paths. Those paths were
-# fixed at image build time, so they point at the read-only image tree, which is
-# correct -- loading a .so only needs read access.
-_PREBUILT="$REPO/fpr/build/prebuilt.env"
-if [ -f "$_PREBUILT" ]; then
-    while IFS= read -r _line; do
-        case "$_line" in
-            export\ *=*) _d=${_line#export }; _d=${_d#*=} ;;
-            *) continue ;;
-        esac
-        [ -n "$_d" ] && _check_dir "$_d"
-    done < "$_PREBUILT"
-else
-    say "WARNING: ${_PREBUILT} missing; the engine will JIT its CUDA extensions at first GPU start"
-fi
-# Per-kernel build dirs default INSIDE the source tree (fpr/kernels/*/build*),
-# so a loader that misses the fast path writes here.
-_check_dir "$REPO/fpr"
-_check_dir "$REPO/fpr/engine/build"
-_check_dir "${DS41H_BUILD:-/srv/ds41h/build/native}"
-_check_dir "${PHYS_WCACHE}"
-
-if [ -n "${_unwritable}" ]; then
-    say "not writable:${_unwritable}"
-    say "  Expected under OICM: the image tree is RO, and the prebuilt extensions only need reading."
-    say "  A normal start is unaffected (FPR_FAST_SO_LOAD=1 short-circuits the JIT loader)."
-    say "  If a loader does miss the fast path it will fail on write; set MIRROR=1 to copy the tree to /tmp."
-fi
+# --- 9b. Writable-location assertion -------------------------------------------
+# Runs BEFORE the weight conversion and before any JIT work: both are long, and a
+# read-only build directory must not be discovered after them. The targets come
+# from the manifest the release generates plus the runtime directories this
+# harness writes, so a build directory the release adds later is covered without
+# naming any extension.
+python3 "${RUNTIME_PATHS}" assert \
+    --manifest "${REPO}/fpr/build/prebuilt.env" \
+    --writable "${DS41H_RUN}" \
+    --writable "${DS41H_LOGS}" \
+    --writable "${PHYS_WCACHE}" \
+    --writable "${TORCH_EXTENSIONS_DIR}" \
+    --forbid "${IMAGE_HOME}" \
+    --forbid "${BASE_PATH}" \
+    --forbid /app \
+    --forbid /home \
+    --forbid /root \
+    || fatal "a build or cache directory is not writable (see above)"
 
 # --- 10. Optional: build the converted-weight cache ----------------------------
 # WEIGHTS=auto (default) builds it when PHYS_WCACHE has no entries yet. It is
@@ -382,12 +365,25 @@ if [[ "${DEBUG_DUMP:-0}" == "1" ]]; then
     echo "[debug] nvlink:"; nvidia-smi nvlink --status 2>/dev/null | head -12 | sed 's/^/[debug]   /'
     echo "[debug] disk:"; df -h /tmp /dev/shm "${BASE_PATH}" "${PHYS_WCACHE}" 2>/dev/null | sed 's/^/[debug]   /'
     echo "[debug] model dir:"; ls -lah "${MODEL}" 2>/dev/null | head -10 | sed 's/^/[debug]   /'
-    echo "[debug] commit: $(cat /srv/ds41h/DS41H_COMMIT 2>/dev/null)"
+    echo "[debug] commit: $(cat "${IMAGE_HOME}/DS41H_COMMIT" 2>/dev/null)"
+    echo "[debug] runtime tree: ${RUNTIME_TREE}"
+    echo "[debug] build dirs: TORCH_EXTENSIONS_DIR=${TORCH_EXTENSIONS_DIR} IDX2F_BUILD=${IDX2F_BUILD} MOE_V4_BUILD=${MOE_V4_BUILD}"
     echo "[debug] versions:"; python3 -c 'import vllm,torch;print("vllm",vllm.__version__,"torch",torch.__version__)' 2>&1 | sed 's/^/[debug]   /'
     echo "[debug] ===== end dump ====="
 fi
 
-# --- 14. Launch ----------------------------------------------------------------
+# --- 14. Packed Engram host tables --------------------------------------------
+# The phys engine has a reader only. The removed stock loader cannot create real
+# tables under its --load-format dummy path. Read the real checkpoint instead.
+# Rows are byte-identical: this is packing, not dequantization or quantization.
+# /dev/shm is tmpfs: the conversion needs size plus the working memory.
+if ! compgen -G '/dev/shm/ds41h_engram_L*_packed_*.bin' >/dev/null && [ "${ENGRAM_ENSURE:-1}" = 1 ]; then
+    say "creating the R12 packed Engram host tables from ${MODEL} (CPU only)"
+    "${VIRTUAL_ENV}/bin/python" /app/engram_ensure.py "${MODEL}" --destination /dev/shm \
+        || fatal "Engram host-table creation failed"
+fi
+
+# --- 15. Launch ----------------------------------------------------------------
 # runtime.sh sources site.env and native.env, exports the R12 switch set and
 # execs scripts/serve_fpr.sh, which in turn execs `vllm serve`. The server is
 # therefore PID 1 and receives SIGTERM from the kubelet directly.

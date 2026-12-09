@@ -100,15 +100,13 @@ spec:
             - name: NUM_GPUS
               value: "4"
             # ---- first-start behaviour -------------------------------------
-            # auto: build the converted-weight cache when the PVC cache is
-            # empty. It is CPU-only and reads the checkpoint, so it adds a long
-            # first start (tens of minutes) and is cached afterwards.
+            # auto: build the converted-weight cache when it is empty. It is
+            # CPU-only and reads the checkpoint, so it adds a long first start
+            # (tens of minutes). The cache is generated output, so it is written
+            # under /tmp and survives for the life of the container; the model
+            # volume stays read-only for inference artifacts.
             - name: WEIGHTS
               value: "auto"
-            # Put the cache on the PVC so a pod restart does not rebuild it.
-            # WCACHE_LOCATION=tmp forces /tmp (throwaway benchmarks only).
-            - name: WCACHE_LOCATION
-              value: "pvc"
             # ---- air gap ---------------------------------------------------
             - name: HF_HUB_OFFLINE
               value: "1"

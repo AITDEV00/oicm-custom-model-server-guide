@@ -236,9 +236,13 @@ RUN set -eux; \
 # scripts/env.sh's upstream cache defaults use the writable paths in /cache.
 # /tmp contains only temporary build data and is not committed to an image
 # layer. Large durable package and native caches get separate mounts below.
+#
+# Do NOT create anything under /tmp: Kubernetes mounts the emptyDir over it at
+# runtime, and a directory baked here is root-owned, so it would mask the mount
+# and the uid-10000 process could not create its own state directories inside.
 RUN --mount=type=cache,target=/cache/xdg,sharing=locked \
     --mount=type=cache,target=/cache/cuda,sharing=locked \
-    set -eux; mkdir -p /cache /tmp/ds41h; chmod 0777 /tmp
+    set -eux; mkdir -p /cache; chmod 0777 /tmp
 
 # build-venv.sh overwrites UV_CACHE_DIR / UV_PYTHON_INSTALL_DIR to the actual
 # paths below. Python is copied OUT of the cache into the image first: uv's venv
@@ -373,9 +377,23 @@ ENV HF_HUB_OFFLINE=1 \
 # The image's CUDA as 1000*major + 10*minor (cu130 -> 13000): a property of THIS
 # base, read by startup.sh's forward-compat probe.
 ENV IMAGE_CUDA_VERSION=13000
-# Runtime state directories, both on the writable /tmp mount.
+# Runtime state directories, both on the writable /tmp mount. Only the VARIABLES
+# are baked; the directories are created by startup.sh, because the emptyDir is
+# mounted over /tmp at run time and must be the writable location.
+#
+# This layer asserts that nothing was baked under /tmp. An image that ships a
+# root-owned /tmp/ds41h masks the mount point on a runtime that pre-populates it
+# (podman --tmpfs does; a Kubernetes emptyDir starts empty), and the uid-10000
+# process then cannot create DS41H_RUN inside it.
 ENV DS41H_LOGS=/tmp/ds41h/logs \
     DS41H_RUN=/tmp/ds41h/run
+RUN set -eux; \
+    leftovers=$(find /tmp -mindepth 1 -maxdepth 1 -print); \
+    if [ -n "$leftovers" ]; then \
+        echo "FATAL: this image bakes entries under /tmp, which mask the runtime emptyDir:" >&2; \
+        echo "$leftovers" >&2; exit 1; \
+    fi; \
+    echo "/tmp is empty and mountable by the uid-10000 runtime user"
 
 # OICM's Service and /health probe target 8080.
 EXPOSE 8080
@@ -387,6 +405,7 @@ EXPOSE 8080
 COPY --chown=10000:0 --chmod=0755 startup.sh /app/startup.sh
 COPY --chown=10000:0 --chmod=0755 runtime.sh /app/runtime.sh
 COPY --chown=10000:0 --chmod=0755 arg_normalizer.py /app/arg_normalizer.py
+COPY --chown=10000:0 --chmod=0755 engram_ensure.py /app/engram_ensure.py
 
 WORKDIR /app
 

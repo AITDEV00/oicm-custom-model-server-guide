@@ -1,0 +1,7 @@
+# Harness-only recovery for the R12 missing Engram table writer.
+# Inherited layers keep the exact ds41h R12 pin, vLLM 0.32.0, and prebuilt .so.
+FROM localhost/oicm/ds41h:r12-cu130-amd64
+COPY --chown=10000:0 --chmod=0755 startup.sh /app/startup.sh
+COPY --chown=10000:0 --chmod=0755 engram_ensure.py /app/engram_ensure.py
+LABEL ai.ds41h.engram-init="checkpoint-to-packed-sidecars-before-engine"
+LABEL org.opencontainers.image.version="r12-engram-fix-cu130-amd64"
