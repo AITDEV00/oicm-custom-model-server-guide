@@ -4,6 +4,33 @@ Updated: **2026-12-09**. Read this file first when resuming work.
 Treat the live checks in this file as a timestamped snapshot. Query Kubernetes
 again before changing the pod.
 
+## Resume here: deployed cache/restart correction
+
+- **Applied image:** `r12-wcache-restart-fix-cu130-amd64`.
+- **Verified manifest:** `sha256:6f7f75ec5cdb99a3a2b8709e6e3c80bcd5fbdad6225f70ae7c5b23fb9a708054`.
+- **Config:** `sha256:02632f39b98a27d987a9b11782d3b2c34736784f7f70767ee4339609830e2ca3`.
+- Registry config and all **42 uncompressed layer diff IDs match**.
+- Deployment: `j-07894c12-b352-4ccb-a248-023acc041018`, namespace `adeo`.
+- Replacement pod at 17:52Z: `j-07894c12-b352-4ccb-a248-023acc041018-85c64849f6-4hlxf`.
+- It has four H200 GPUs on `adeo-gpu-03`. Other resources and topology are unchanged.
+- Its live writable assertion passed all 35 targets, including one `/dev/shm` Engram exception.
+- It is reconstructing `/tmp/ds41h/wcache` after a new pod. Conversion is pending.
+- NVLink preflight passed: 72 links; all **12 ordered peer writes/reads verified**.
+- Baked UID-10000/read-only-root tests: **all 12 path tests passed**.
+- `test_overlay_patches.py` applies the exact cache recipe to a temporary upstream
+  copy, checks idempotence, and runs four parallel `attn8_L0_v1` builders. Passed.
+- Earlier-overlay full gate gave `59 55 4 0 -> 59 59 0 0`, child `59 59 0 0`.
+  All seven required engine loaders, restart reuse and in-place rebuild passed.
+- The exact final image gate writes `final-cache-repair-acceptance.log`. It is pending
+  completion; read its final line before citing its results.
+- Live logs: `crash-repair-h200.log`. NVLink log: `cache-repair-nvlink.log`.
+- **EngineCore, `/health`, `/v1/models` and actual inference remain pending.**
+  Do not report production readiness yet.
+
+Sections 1 and 1a below preserve the prior failure history. Their old pod status
+and digest are not current. The cache and stale-lock defects are later failures
+after the old read-only-write corrections; they are not the same root cause.
+
 | Repository | Branch | Pushed revision |
 |---|---|---|
 | `oicm-custom-model-server-guide` | `oicm-jyao-podman` | `c9cda8d`, plus the verification update after this line |
@@ -30,6 +57,47 @@ below. No other operations-repository changes were committed.
 
 The **current image has passed the live write-path guard and CUDA probe**.
 It is **not yet serving or validated for inference**. Do not call it production-ready.
+
+## 1a. Stop: new failure after initial conversion
+
+Weight conversion completed. Both Engram tables were created and announced
+ready in `/dev/shm`: `L1` and `L14`. EngineCore then failed at **17:43:35**:
+
+```text
+fpr/engine/engine.py:1189: Wt.load(attn8_L0_v1, Wt.build_attn8)
+fpr/tools/wcache.py:171: os.replace(tmp, p)
+FileNotFoundError: attn8_L0_v1.pt.tmp601 -> attn8_L0_v1.pt
+RuntimeError: Engine core initialization failed.
+```
+
+**Cause:** upstream `wcache.py` uses a shared `.tmp{PID}` file for all threads.
+Several GPU-rank builders race on the same key. One worker's commit removes
+another worker's temporary file. `Wt.entries()` does not prebuild `attn8`.
+
+Pod restart **1** subsequently exposed a stale-lock false failure:
+
+```text
+CCACHE_DIR=.../ccache: [Errno 17] File exists: .../lock
+HUMMING_TMP_DIR=.../humming/tmp: [Errno 17] File exists: .../lock
+```
+
+The probe must never reserve or delete a builder's conventional `lock` file.
+
+Candidate `r12-wcache-restart-fix-cu130-amd64` under local validation:
+
+- `patches/recipes/wcache/` replaces that staging pattern using an auditable
+  exact-text image-build patch and public `overlay_patch.py`.
+- Each same-process thread gets an exclusive temp path; publication remains
+  atomic and cleanup runs on success and error.
+- `runtime_paths.py probe` uses an owned temporary write/read file. It never
+  calls `os.O_EXCL` on `lock`. Existing `lock` content is regression-tested.
+- `test_overlay_patches.py` reconstructs upstream text in temporary storage,
+  applies the recipe, and stresses the actual patched `wcache.cached()` function
+  with four concurrent `attn8_L0_v1` builds. No production source is modified.
+
+No new image is proven serving until this candidate passes its tests, direct
+Harbor push, and fresh H200 engine-load acceptance. Do not roll back to the old
+read-only lock issue: these are later startup phases.
 
 ## 2. Resume here: live H200 status
 

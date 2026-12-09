@@ -19,11 +19,16 @@ USER root
 # Keep new image code in the harness files or the optional patches context.
 COPY --chown=10000:0 --chmod=0755 startup.sh runtime.sh arg_normalizer.py \
     engram_ensure.py runtime_paths.py verify-loaders.py /app/
-COPY --chown=10000:0 --chmod=0644 test_runtime_paths.py test_engram_ensure.py /app/
+COPY --chown=10000:0 --chmod=0644 test_runtime_paths.py test_engram_ensure.py \
+    test_overlay_patches.py overlay_patch.py /app/
 
 COPY --from=patches / /opt/ds41h/patches/
 ENV PYTHONPATH=/app:/opt/ds41h/patch-site${PYTHONPATH:+:${PYTHONPATH}}
 RUN set -eux; \
+    python3 /app/overlay_patch.py /srv/ds41h/ds41h/fpr/tools/wcache.py \
+        --before-file /opt/ds41h/patches/recipes/wcache/before.txt \
+        --after-file /opt/ds41h/patches/recipes/wcache/after.txt \
+        --marker r12-concurrent-cache-v1; \
     mkdir -p /opt/ds41h/patch-site; \
     if [ -d /opt/ds41h/patches/patch-site ]; then \
         cp -a /opt/ds41h/patches/patch-site/. /opt/ds41h/patch-site/; \

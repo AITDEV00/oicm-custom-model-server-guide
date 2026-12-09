@@ -75,7 +75,7 @@ spec:
         - name: main
           # Tested correction passed all local loader checks. H200 inference
           # is not yet accepted. Pin the verified manifest, not a mutable tag.
-          image: registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/mlops/mlops-serving/ds41h@sha256:a6b3619f46f4e4fb2b33eb3ce327af8d3851e2832b1aa550006b641edc063a90
+          image: registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/mlops/mlops-serving/ds41h@sha256:6f7f75ec5cdb99a3a2b8709e6e3c80bcd5fbdad6225f70ae7c5b23fb9a708054
           imagePullPolicy: IfNotPresent
           # The image's ENTRYPOINT (/app/startup.sh) starts the server. No
           # command/args override is needed or wanted.

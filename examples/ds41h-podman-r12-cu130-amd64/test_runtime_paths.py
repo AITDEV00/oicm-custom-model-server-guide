@@ -265,6 +265,19 @@ def test_assert_only_allows_tmp_and_the_engram_exception() -> None:
         }) == [("PROJECTED_VOLUME_SERVICE_ACCOUNT_PATH_BACKUP",
                 Path(f"{image}/dump"))]
 
+        # Existing ccache and humming lock files failed the previous probe.
+        # Production source code must neither reserve nor delete these names.
+        ccache_lock = tree / "ccache" / "lock"
+        humming_lock = tree / "humming" / "tmp" / "lock"
+        for lock in (ccache_lock, humming_lock):
+            lock.parent.mkdir(parents=True)
+            lock.write_bytes(b"owned-by-another-process")
+        assert _assert(manifest, {"CCACHE_DIR": str(ccache_lock.parent),
+                                  "HUMMING_TMP_DIR": str(humming_lock.parent)},
+                       allow=[tree]) == 0
+        assert ccache_lock.read_bytes() == b"owned-by-another-process"
+        assert humming_lock.read_bytes() == b"owned-by-another-process"
+
         # SITE_ENV is a file startup.sh GENERATES each start: it is a write
         # target, so a value outside the writable roots must fail and a value
         # inside them must pass.
@@ -394,7 +407,7 @@ def test_effective_environment_after_env_sh_and_prebuilt_env() -> None:
             assert not value.startswith(str(image_home)), \
                 f"{name}={value} still points into the read-only image"
             assert value.startswith(str(tree)), f"{name}={value} is outside {tree}"
-            rp.probe(Path(value))            # create, lock and delete, as a loader does
+            rp.probe(Path(value))            # create, read back, and remove a private probe file
         print(f"     final: {final}")
 
 

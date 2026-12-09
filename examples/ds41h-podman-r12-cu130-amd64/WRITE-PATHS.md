@@ -1,7 +1,7 @@
 # Write-path inventory — ds41h R12 under OICM
 
-Date: 2026-12-09. Applies to `r12-rofix-inputs-20261209-cu130-amd64`.
-Manifest: `sha256:a6b3619f46f4e4fb2b33eb3ce327af8d3851e2832b1aa550006b641edc063a90`.
+Date: 2026-12-09. Applies to `r12-wcache-restart-fix-cu130-amd64`.
+Manifest: `sha256:6f7f75ec5cdb99a3a2b8709e6e3c80bcd5fbdad6225f70ae7c5b23fb9a708054`.
 
 `runtime_paths.py` classifies absolute environment paths as write targets by
 default. `READ_ONLY_ENV` declares only specific checkpoint, LoRA, certificate,

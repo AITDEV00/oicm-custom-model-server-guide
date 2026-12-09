@@ -126,23 +126,30 @@ def manifest_targets(manifest: Path) -> list[tuple[str, Path]]:
 
 
 def probe(path: Path) -> None:
-    """Create, lock and remove exactly what a JIT loader needs in `path`.
+    """Prove a generated-write location accepts new files and subsequent reads.
 
-    Raises OSError with the real errno when the directory cannot accept a write.
-
-    A path that already EXISTS as a file (SITE_ENV is regenerated on every
-    start) is probed in place: the file itself must be openable for writing and
-    truncatable, which is what the generator (`cat > "$SITE_ENV"`) does to it.
+    Never use the common name "lock": torch's FileBaton owns that name. A stale
+    lock must not break the next startup, and deleting an active builder's lock
+    can corrupt a compiled extension. Generate a separate temporary file instead.
     """
     if path.is_file():
         with open(path, "r+b"):
             pass
         return
     path.mkdir(parents=True, exist_ok=True)
-    lock = path / "lock"          # PyTorch's FileBaton uses this exact name
-    handle = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    os.close(handle)
-    lock.unlink()
+    import tempfile
+    probe_path, created = None, False
+    try:
+        fd, candidate = tempfile.mkstemp(prefix=".write-probe-", dir=path)
+        probe_path, created = Path(candidate), True
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(b"oicm-write-probe\n")
+        with probe_path.open("rb") as handle:
+            if handle.read() != b"oicm-write-probe\n":
+                raise OSError(f"read-back failed for {probe_path}")
+    finally:
+        if created and probe_path is not None:
+            probe_path.unlink(missing_ok=True)
 
 
 def inside(path: Path, root: Path) -> bool:

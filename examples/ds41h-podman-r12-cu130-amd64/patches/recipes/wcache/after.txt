@@ -1,0 +1,11 @@
+        # several GPU-rank threads can build one shared CPU key.
+        # Give each caller an exclusive staging path. Commit atomically.
+        tmp = f"{p}.tmp{os.getpid()}.{threading.get_ident()}"
+        try:
+            torch.save(obj, tmp)
+            os.replace(tmp, p)
+        finally:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
