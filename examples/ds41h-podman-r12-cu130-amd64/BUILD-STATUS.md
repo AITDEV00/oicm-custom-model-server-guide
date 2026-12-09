@@ -6,7 +6,7 @@ again before changing the pod.
 
 | Repository | Branch | Pushed revision |
 |---|---|---|
-| `oicm-custom-model-server-guide` | `oicm-jyao-podman` | `40a097e` |
+| `oicm-custom-model-server-guide` | `oicm-jyao-podman` | `c9cda8d`, plus the verification update after this line |
 | `devops-custom-models` | `main` | `378acea` |
 
 The image commit includes this handover, the patch-overlay workflow, and the
@@ -180,10 +180,11 @@ These are artifacts, reused, rebuilt, missing. It does not cover optional
 `verify-oicm-inputs.env` in every role, and its subprocesses always import
 `/app/test_runtime_paths.py`. The full `a6b3619f…` image does not carry these
 last changes. Its empty-overlay contract passed with UID 10000 and a read-only
-root. Candidate `localhost/oicm/ds41h:r12-overlay-next-20261209` has passed
-real startup with the OICM-input fixture. Its full loader suite is still in
-progress in `next-source-acceptance.log`; it is not deployed.
-No new Harbor digest exists for this candidate.
+root. Candidate `localhost/oicm/ds41h:r12-overlay-next-20261209` passed its
+full loader suite with the real OICM-input fixture. It has not been deployed.
+No new Harbor digest exists for this candidate. `next-source-acceptance.log`
+ends with `all checks passed`; its reuse counts are identical to the deployed
+image: first `59 55 4 0`, second `59 59 0 0`, child `59 59 0 0`.
 
 The exact source package used for commit `40a097e` was built as
 `localhost/oicm/ds41h:r12-source-handover-20261209`. It then passed **all 12
