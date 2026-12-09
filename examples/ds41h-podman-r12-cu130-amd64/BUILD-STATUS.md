@@ -4,6 +4,15 @@ Updated: **2026-12-09**. Read this file first when resuming work.
 Treat the live checks in this file as a timestamped snapshot. Query Kubernetes
 again before changing the pod.
 
+| Repository | Branch | Pushed revision |
+|---|---|---|
+| `oicm-custom-model-server-guide` | `oicm-jyao-podman` | `40a097e` |
+| `devops-custom-models` | `main` | `378acea` |
+
+The image commit includes this handover, the patch-overlay workflow, and the
+read-only input correction. The deployment commit pins the immutable digest
+below. No other operations-repository changes were committed.
+
 ## 1. Current production candidate
 
 | Item | Current value |
@@ -175,6 +184,11 @@ root. Candidate `localhost/oicm/ds41h:r12-overlay-next-20261209` has passed
 real startup with the OICM-input fixture. Its full loader suite is still in
 progress in `next-source-acceptance.log`; it is not deployed.
 No new Harbor digest exists for this candidate.
+
+The exact source package used for commit `40a097e` was built as
+`localhost/oicm/ds41h:r12-source-handover-20261209`. It then passed **all 12
+in-image tests with no skips** as UID 10000 on a read-only root filesystem.
+Its result is in `source-handover-unit-tests.log`.
 
 Local logs may contain a `FATAL` line from **expected negative tests**.
 Always read the final `all 12 tests passed` result rather than selecting a
