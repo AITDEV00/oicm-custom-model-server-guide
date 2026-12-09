@@ -231,9 +231,21 @@ elif [ -n "${EXTRA_ARGS:-}" ] && [ -x "${VIRTUAL_ENV:-/srv/ds41h/venv}/bin/pytho
   # Direct invocation (a debug shell, or a caller that bypassed startup.sh).
   # Use the SAME normaliser rather than a naive word split, so an operator's
   # quoted or JSON-valued flag survives here too.
+  #
+  # A normaliser failure must not silently drop the operator's arguments: an
+  # empty token stream looks exactly like "no EXTRA_ARGS was given", so the
+  # server would start without the flags the operator asked for and without a
+  # word about it. Capture the token stream to a file first and fail loudly.
+  _extra_nul=$(mktemp) || fatal "cannot create a temporary file for EXTRA_ARGS"
+  if ! EXTRA_ARGS="$EXTRA_ARGS" "${VIRTUAL_ENV}/bin/python" -m arg_normalizer \
+           --argv-nul >"${_extra_nul}"; then
+    rm -f "${_extra_nul}"
+    fatal "arg_normalizer failed to parse EXTRA_ARGS; refusing to start without the operator's flags"
+  fi
   while IFS= read -r -d '' _tok; do
     EXTRA_ARR+=("$_tok")
-  done < <(EXTRA_ARGS="$EXTRA_ARGS" "${VIRTUAL_ENV}/bin/python" -m arg_normalizer --argv-nul 2>/dev/null || true)
+  done < "${_extra_nul}"
+  rm -f "${_extra_nul}"
 fi
 
 _filter_extra() {

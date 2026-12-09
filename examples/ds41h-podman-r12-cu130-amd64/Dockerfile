@@ -400,12 +400,42 @@ EXPOSE 8080
 
 # ---------------------------------------------------------------------------
 # 10. THE HARNESS -- the files edited most often, so they are LAST, and only
-#     these three COPYs plus the metadata below are invalidated by such an edit.
+#     these COPYs plus the metadata below are invalidated by such an edit.
 # ---------------------------------------------------------------------------
 COPY --chown=10000:0 --chmod=0755 startup.sh /app/startup.sh
 COPY --chown=10000:0 --chmod=0755 runtime.sh /app/runtime.sh
 COPY --chown=10000:0 --chmod=0755 arg_normalizer.py /app/arg_normalizer.py
 COPY --chown=10000:0 --chmod=0755 engram_ensure.py /app/engram_ensure.py
+# runtime_paths.py is the single owner of the writable-path mapping; startup.sh
+# consumes it and test_runtime_paths.py exercises it. They ship together so the
+# assertion in the image can never drift from the module that defines the paths.
+COPY --chown=10000:0 --chmod=0755 runtime_paths.py /app/runtime_paths.py
+COPY --chown=10000:0 --chmod=0644 test_runtime_paths.py /app/test_runtime_paths.py
+# verify-loaders.py drives the real loader paths (the import-time hook and the
+# engine's own methods). It ships in the image so the verification harness runs
+# the same code a reviewer can inspect, not a copy on the host.
+COPY --chown=10000:0 --chmod=0755 verify-loaders.py /app/verify-loaders.py
+
+# The path module must be importable by the in-image test and by startup.sh's
+# `python3 /app/runtime_paths.py` invocation.
+ENV PYTHONPATH=/app
+
+# The base release image bakes an empty, root-owned /tmp/ds41h. A runtime that
+# pre-populates the /tmp mount from the image (podman --tmpfs does) then leaves
+# that directory owned by root, and the uid-10000 process cannot create its state
+# directories inside it. A later layer can delete an inherited path, so remove it
+# here and assert that nothing under /tmp remains.
+#
+# This repeats the assertion in section 9 on purpose: that one covers what THIS
+# Dockerfile bakes, this one covers whatever the base image shipped.
+RUN set -eux; \
+    rm -rf /tmp/ds41h; \
+    leftovers=$(find /tmp -mindepth 1 -maxdepth 1 -print); \
+    if [ -n "$leftovers" ]; then \
+        echo "FATAL: this image bakes entries under /tmp, which mask the runtime emptyDir:" >&2; \
+        echo "$leftovers" >&2; exit 1; \
+    fi; \
+    echo "/tmp is empty and mountable by the uid-10000 runtime user"
 
 WORKDIR /app
 
@@ -413,6 +443,7 @@ ENTRYPOINT ["/app/startup.sh"]
 
 LABEL org.opencontainers.image.title="ds41h R12 (DeepSeek-V4.1-Flash, native FPR engine) + OICM harness"
 LABEL org.opencontainers.image.version="r12-cu130-amd64"
+LABEL ai.ds41h.writable-tree="tmp-prefix-mapped"
 LABEL org.opencontainers.image.base.name="docker.io/nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04@sha256:a85c9f5af049f0ab679c1669ae6fa8393022886739af7361e85bb96878e8cdd4"
 LABEL ai.ds41h.repo="https://github.com/AITDEV00/ds41h"
 LABEL ai.ds41h.tag="R12"

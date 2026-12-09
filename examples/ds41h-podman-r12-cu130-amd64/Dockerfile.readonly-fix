@@ -20,6 +20,10 @@ COPY --chown=10000:0 --chmod=0755 startup.sh /app/startup.sh
 COPY --chown=10000:0 --chmod=0755 runtime.sh /app/runtime.sh
 COPY --chown=10000:0 --chmod=0755 runtime_paths.py /app/runtime_paths.py
 COPY --chown=10000:0 --chmod=0644 test_runtime_paths.py /app/test_runtime_paths.py
+# verify-loaders.py drives the real loader paths (the import-time hook and the
+# engine's own methods). It ships in the image so the verification harness runs
+# the same code a reviewer can inspect, not a copy on the host.
+COPY --chown=10000:0 --chmod=0755 verify-loaders.py /app/verify-loaders.py
 
 # The path module must be importable by the in-image test and by startup.sh's
 # `python3 /app/runtime_paths.py` invocation.

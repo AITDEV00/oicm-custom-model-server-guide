@@ -288,7 +288,8 @@ Copied from the SGLang example so both images behave identically:
 |---|---|
 | User | `useradd --uid 10000 --gid 0 runner`, `USER 10000` |
 | Root filesystem | read-only (`readOnlyRootFilesystem: true`) |
-| Writable | only `/tmp` (and `/dev/shm`, the PVC) |
+| Writable | only `/tmp` (the `emptyDir`); `/dev/shm` holds the Engram host tables |
+| Read-only | the image, the venv, and the checkpoint PVC (`readOnly: true`) |
 | Port | `EXPOSE 8080`, `GET /health` on plain HTTP |
 | Air gap | `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1` |
 | CUDA forward-compat | decided at runtime by the `startup.sh` probe, never assumed |
@@ -604,13 +605,55 @@ change rebuilds it. `startup.sh` runs the assertion before the weight conversion
 so a read-only output is reported in seconds instead of after tens of minutes of
 CPU work.
 
-**Cost.** Four extensions managed by torch's own loader (`route2_ext`,
-`ds41h_candidates`, `ds41h_sparse_decode`, `moe_raw_ext`) recompile once per
-container, because they pass no `build_directory` and torch therefore maps
-`TORCH_EXTENSIONS_DIR` directly; `FPR_FAST_SO_LOAD` cannot short-circuit them and
-the mirrored source path changes their command line. The other 54 prebuilt `.so`
-files, and every kernel with an explicit build directory, are reused. The
-mirrored tree is ~333 MB and appears once per container.
+**Cost.** Two extensions managed by torch's own loader (`ds41h_candidates`,
+`ds41h_sparse_decode`) recompile once per container, because they pass no
+`build_directory` and torch therefore maps `TORCH_EXTENSIONS_DIR` directly;
+`FPR_FAST_SO_LOAD` cannot short-circuit them and the mirrored source path changes
+their command line. The other prebuilt `.so` files, and every kernel with an
+explicit build directory (`route2_ext`, `moe_raw_ext`, `moe_v4`, `moe_x2`,
+`idx2f`, the c1m/c1d3/nd lanes), are reused. The mirrored tree is ~333 MB and
+appears once per container.
+
+`verify-runtime-paths.sh` measures this instead of asserting it: it fingerprints
+every prebuilt `.so` before and after a loader pass, and fails if a **second**
+pass rebuilds anything. In the recorded run, pass 1 was
+`reused=15 rebuilt=2 missing=0` and pass 2 was `reused=17 rebuilt=0 missing=0` —
+that is, exactly the two torch-managed extensions rebuild, and nothing rebuilds
+twice.
+
+## What the verification harness runs
+
+`verify-runtime-paths.sh` starts every role from `/app/startup.sh` — the shipped
+entry point — rather than from a hand-built environment. That distinction
+matters: an earlier version of the harness exported its own variables, so it
+passed while the real start still wrote into the read-only image.
+`startup.sh` decides `DS41H_HOME` and therefore every cache directory derived
+from it, so running the script is the only way to test the real derivation.
+
+Two verification-only switches make that possible on a host without an
+accelerator:
+
+| Switch | Effect | Why it cannot hide a defect |
+|---|---|---|
+| `STARTUP_STOP_AFTER=assert` | Exits 0 after the writable-location assertion, before the weight build | Every step that decides or checks a path has already run |
+| `STARTUP_SKIP_CUDA_PROBE=1` | Skips the GPU visibility probe | The engine still has to initialise CUDA itself, so a deployment that set it fails later with a worse error |
+
+A deployment never sets either one.
+
+## Liveness and restart behaviour
+
+`/health` is served by `frontend_cxx` (and by the Python frontend) and is exempt
+from the route allowlist. It answers **503 when the engine dies**, which is the
+intended restart trigger: the kubelet's `livenessProbe` then restarts the
+container, and the restart reuses the prepared `/tmp` tree when the `/tmp`
+`emptyDir` survives (it does not survive a pod reschedule, which is why the
+tree is keyed by `DS41H_COMMIT` and recopied when the stamp changes).
+
+`startupProbe` holds `livenessProbe` off for up to 120 × 60 s = 2 h, because a
+cold start builds the weight cache and captures CUDA graphs. `FPR_WARM=0` is set
+in the launch, so `vllm serve` is `exec`'d and the server is PID 1: it receives
+SIGTERM from the kubelet directly and shuts down without a supervisor in
+between.
 
 ## Known limits
 
@@ -640,4 +683,6 @@ mirrored tree is ~333 MB and appears once per container.
 | `extension unavailable; keeping stock kernels` | `ds41h_candidates` could not load | Engine log; the image must not report it |
 | `keeping stock FlashMLA decode` | `ds41h_sparse_decode` could not load | Engine log; the image must not report it |
 | `PermissionError` creating a `/tmp` state directory | An image baked a root-owned entry under `/tmp`, masking the emptyDir | The Dockerfile assertion, at build time |
+| `[startup] FATAL: a generated-write location is outside /tmp` | A cache variable resolves into the read-only image | `runtime_paths.py assert`, before the weight conversion |
+| `[runtime] FATAL: arg_normalizer failed to parse EXTRA_ARGS` | The operator's Model Server Arguments could not be tokenised | `runtime.sh`, before launch (it must not start with the flags silently dropped) |
 | `RuntimeError: Engine core initialization failed` | Any of the above reached `EngineCore` | `vllm serve` log |

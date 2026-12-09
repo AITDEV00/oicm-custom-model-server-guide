@@ -142,6 +142,75 @@ def inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
+# Environment variables that legitimately hold a READ-ONLY path. Everything else
+# that holds an absolute path is treated as a write target and must pass the
+# allow-list. This list is the only exemption, so a cache variable the release
+# adds later fails the assertion instead of being silently accepted.
+# Paths the runtime only READS. The image, the venv, the checkpoint volume and
+# the mirrored sources live here; a generated write into any of them is the
+# defect this assertion exists to catch, so they are named and skipped.
+READ_ONLY_ENV = frozenset({
+    "VIRTUAL_ENV", "DS41H_REPO", "DS41H_IMAGE_HOME", "DS41H_REF", "PHYS_ROOT",
+    "MODEL", "DS41H_MODEL_DIR", "MODEL_DOWNLOAD_FOLDER", "PVC_PATH", "BASE_PATH",
+    "CUDA_HOME", "CUDA_PATH", "CUDA_ROOT", "CUDACXX",
+    "FRONTEND_BIN", "FE_WEBP_LIB_DIR", "FPR_CONFIG", "NATIVE_ROOT", "SITE_ENV",
+    "DS41H_DEPLOY", "DS41H_COMMIT", "NVIDIA_VISIBLE_DEVICES",
+    # Shell and loader bookkeeping: never a cache the runtime writes into.
+    "PWD", "OLDPWD", "_", "SHELL", "SHLVL", "HOME_IMAGE", "LD_PRELOAD",
+})
+
+# Variables that hold a LIST of paths; a single-element check would be wrong.
+LIST_ENV = frozenset({"PATH", "LD_LIBRARY_PATH", "LIBRARY_PATH", "PYTHONPATH",
+                      "HF_HUB_CACHE", "NCCL_", "TORCH_CUDA_ARCH_LIST"})
+
+# Suffixes that mark a variable as a location the runtime WRITES to. A new cache
+# variable that does not match is still caught, because env_targets() treats
+# every unlisted absolute path as a write target: the lists above are an
+# allow-list of read-only inputs, not a deny-list of writable outputs.
+WRITE_HINTS = ("DIR", "DIRS", "PATH", "ROOT", "HOME", "CACHE", "TMP")
+
+
+def env_targets(env: dict[str, str]) -> list[tuple[str, Path]]:
+    """(variable, path) for every environment value that names a write target.
+
+    Classification is by exclusion: a variable is a write target unless it is a
+    known read-only input or a path list. New cache variables are therefore
+    checked automatically, which is what makes the assertion fail closed.
+    """
+    targets = []
+    for name, value in sorted(env.items()):
+        if not value or name in READ_ONLY_ENV or name in LIST_ENV:
+            continue
+        if name.startswith("NVIDIA_"):
+            continue
+        if not value.startswith("/"):
+            continue
+        targets.append((name, Path(value)))
+    return targets
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    """Parse `NAME=VALUE` lines, as produced by `env` in the launch shell."""
+    env = {}
+    for line in path.read_text().splitlines():
+        name, sep, value = line.partition("=")
+        if sep and name and "/" not in name:
+            env[name] = value
+    return env
+
+
+def classify(name: str, path: Path, allow: list[Path],
+             allow_exact: list[tuple[str, Path]]) -> tuple[str, str]:
+    """("OK"|"ENGRAM"|"FAIL", detail) for one write target."""
+    if any(inside(path, root) for root in allow):
+        return "OK", ""
+    for exact_name, exact_path in allow_exact:
+        if name == exact_name and inside(path, exact_path):
+            return "ENGRAM", f"approved exception for {exact_name}"
+    roots = ", ".join(str(root) for root in allow) or "none"
+    return "FAIL", f"is outside the approved writable roots ({roots})"
+
+
 def cmd_mirror(args: argparse.Namespace) -> int:
     image_root, dest_root = Path(args.image_root), Path(args.dest_root)
     stamp = Path(args.stamp_file).read_text().strip() if args.stamp_file else ""
@@ -160,56 +229,93 @@ def cmd_mirror(args: argparse.Namespace) -> int:
 
 
 def cmd_assert(args: argparse.Namespace) -> int:
-    forbid = [Path(p) for p in args.forbid if p]
-    manifest = Path(args.manifest)
+    """Verify every write target. Fails closed: no target may be skipped.
 
+    Targets come from
+      * `--env-file`: the environment AFTER env.sh and prebuilt.env were sourced
+        in the launch shell, which is the only set that describes what the
+        engine and its children will actually use;
+      * `--manifest`: every path the release's own build-directory list exports;
+      * `--writable`: the directories this harness creates.
+    A target passes only when it is inside an `--allow-root` (or is the exact
+    Engram variable inside its `--allow-exact` root) AND accepts a real write.
+    """
+    allow = [Path(p) for p in args.allow_root if p]
+    allow_exact = []
+    for item in args.allow_exact:
+        name, _, value = item.partition("=")
+        allow_exact.append((name, Path(value)))
+
+    if not allow:
+        print("FATAL: --allow-root is empty; every target would be rejected",
+              file=sys.stderr)
+        return 1
+    if not args.env_file:
+        print("FATAL: --env-file is required; the effective environment is the only "
+              "source that describes what the engine will use", file=sys.stderr)
+        return 1
+    env_file = Path(args.env_file)
+    if not env_file.is_file():
+        print(f"FATAL: the captured environment {env_file} is missing",
+              file=sys.stderr)
+        return 1
+
+    manifest = Path(args.manifest)
     if not manifest.is_file():
         print(f"FATAL: {manifest} is missing; the image carries no prebuilt build "
               f"directories, so the engine would compile all extensions at the first "
               f"GPU start", file=sys.stderr)
         return 1
 
-    # Targets are the manifest's own values plus the runtime directories this
-    # harness writes. Nothing is named after an extension.
+    # The manifest is required to have been remapped: a value still inside the
+    # read-only image root is the defect itself, not a warning.
     targets = manifest_targets(manifest)
+    targets += env_targets(read_env_file(env_file))
     targets += [("runtime-dir", Path(p)) for p in args.writable if p]
 
-    errors, checked, relative = [], [], []
+    errors, checked, exceptions, relative = [], [], [], []
     seen = set()
     for source, path in targets:
         if (source, str(path)) in seen:
             continue
         seen.add((source, str(path)))
         if not path.is_absolute():
-            # The release resolves a relative name (e.g. C1M_BUILD=build_srv)
-            # against its own directory, which is inside the writable tree, so
-            # there is nothing to create or check here.
+            # A relative build name (C1M_BUILD=build_srv) resolves against the
+            # release's own directory, which the allow-list already covers.
             relative.append(f"{source}={path}")
             continue
-        blocked = next((root for root in forbid if inside(path, root)), None)
-        if blocked is not None:
-            errors.append(f"{source}={path} is inside the read-only root {blocked}")
+        verdict, detail = classify(source, path, allow, allow_exact)
+        if verdict == "FAIL":
+            errors.append(f"{source}={path} {detail}")
             continue
         try:
             probe(path)
         except OSError as exc:
             errors.append(f"{source}={path} is not writable: {exc}")
             continue
-        checked.append(f"{source}={path}")
+        if verdict == "ENGRAM":
+            exceptions.append(f"{source}={path} ({detail})")
+        else:
+            checked.append(f"{source}={path}")
 
-    print(f"runtime_paths: uid={os.getuid()} targets={len(checked) + len(errors) + len(relative)} "
-          f"writable={len(checked)} relative={len(relative)} failures={len(errors)}")
+    print(f"runtime_paths: uid={os.getuid()} "
+          f"targets={len(checked) + len(exceptions) + len(errors) + len(relative)} "
+          f"writable={len(checked)} exceptions={len(exceptions)} "
+          f"relative={len(relative)} failures={len(errors)}")
     for line in checked:
         print(f"  OK   {line}")
+    for line in exceptions:
+        print(f"  ENGRAM {line}")
     for line in relative:
-        print(f"  REL  {line} (inside the writable tree)")
+        print(f"  REL  {line} (relative to the release directory)")
     for error in errors:
         print(f"  FAIL {error}")
 
     if errors:
-        print("FATAL: a build or cache directory is not writable. The engine would "
-              "fail with OSError [Errno 30] after the weight conversion, or fall "
-              "back to a stock kernel.", file=sys.stderr)
+        print("FATAL: a generated-write location is outside the approved writable "
+              "roots or is not writable. The engine would fail with "
+              "OSError [Errno 30] after the weight conversion, write into the "
+              "read-only image, or fall back to a stock kernel.", file=sys.stderr)
         return 1
     return 0
 
@@ -228,10 +334,17 @@ def main(argv: list[str] | None = None) -> int:
 
     p_assert = sub.add_parser("assert", help="verify every write target")
     p_assert.add_argument("--manifest", required=True, help="prebuilt.env to read")
+    p_assert.add_argument("--env-file", required=True,
+                          help="captured effective environment (NAME=VALUE lines)")
+    p_assert.add_argument("--allow-root", action="append", default=[], metavar="PATH",
+                          help="approved writable root; a target outside every one "
+                               "fails (repeatable)")
+    p_assert.add_argument("--allow-exact", action="append", default=[],
+                          metavar="NAME=PATH",
+                          help="approved exception: this variable inside this root "
+                               "(repeatable; used for the Engram /dev/shm tables)")
     p_assert.add_argument("--writable", action="append", default=[], metavar="PATH",
                           help="runtime directory that must be writable (repeatable)")
-    p_assert.add_argument("--forbid", action="append", default=[], metavar="PATH",
-                          help="read-only root no target may live in (repeatable)")
     p_assert.set_defaults(func=cmd_assert)
 
     args = parser.parse_args(argv)

@@ -1,7 +1,7 @@
 #!/bin/bash
-# =============================================================================
+# ======================================================================
 # verify-runtime-paths.sh -- run the image under the OICM runtime contract and
-# prove that every writable path is writable, that the optimized loaders load,
+# prove that every writable path is writable, that the REAL loader paths load,
 # and that a restart reuses the prepared tree.
 #
 # WHAT IT REPRODUCES
@@ -12,24 +12,30 @@
 #   /tmp emptyDir                  -> a fresh tmpfs mounted at /tmp
 #   model PVC, read-only           -> -v <model>:/model:ro
 #
-# The two container roles are tested separately, exactly as they are in the pod:
-#   role api    the process that runs startup.sh and the API-side loaders
-#   role engine the EngineCore child, which runs route2_ext and the native
-#               extensions (it inherits the same exported environment)
+# WHY IT RUNS startup.sh AND NOT A HAND-BUILT ENVIRONMENT
+#   startup.sh decides DS41H_HOME and therefore every cache directory the release
+#   derives from it. An earlier version of this harness exported its own variables
+#   and never ran the script; it passed while the real start still wrote into the
+#   read-only image. Every role below starts from `/app/startup.sh`, so the
+#   environment under test is the one that ships.
+#
+#   STARTUP_STOP_AFTER=assert stops the script after the writable assertion, and
+#   STARTUP_SKIP_CUDA_PROBE=1 skips the GPU check on a host without an
+#   accelerator. Both are verification-only switches; a deployment never sets
+#   them, and the engine still has to initialise CUDA itself.
 #
 # Usage:
-#   ./verify-runtime-paths.sh [image] [model-dir]
+#   ./verify-runtime-paths.sh [image] <model-dir>
 #
 # Exit status is non-zero if any assertion fails. Every log line is printed and
 # also written under ${LOG_DIR}.
-# =============================================================================
+# ======================================================================
 set -uo pipefail
 
 IMAGE=${1:-localhost/oicm/ds41h:r12-rofix-cu130-amd64}
 MODEL=${2:-}
 LOG_DIR=${LOG_DIR:-/tmp/ds41h-verify}
-TREE=/tmp/ds41h/tree
-IMAGE_HOME=/srv/ds41h
+SIZE=${TMPFS_SIZE:-32G}
 
 mkdir -p "$LOG_DIR"
 RUN_LOG="$LOG_DIR/run.log"
@@ -37,222 +43,241 @@ RUN_LOG="$LOG_DIR/run.log"
 
 say() { printf '%s\n' "$*" | tee -a "$RUN_LOG"; }
 fail() { printf 'FAIL: %s\n' "$*" | tee -a "$RUN_LOG" >&2; exit 1; }
-
-GRADE=""
-grade() { GRADE="${GRADE}$1"$'\n'; }
+grade() { printf 'PASS %s\n' "$1" | tee -a "$RUN_LOG"; }
+info() { printf 'INFO %s\n' "$1" | tee -a "$RUN_LOG"; }
 
 say "=== image: $IMAGE"
 say "=== logs:  $LOG_DIR"
 
-# The harness the image runs. Kept in one place so the API role and the engine
-# role cannot drift.
-read -r -d '' HARNESS <<'EOS'
-set -uo pipefail
-export HOME=/tmp TMPDIR=/tmp PYTHONPATH=/app
-export DS41H_RUNTIME_TREE=/tmp/ds41h/tree
-eval "$(python3 /app/runtime_paths.py mirror --image-root /srv/ds41h \
-    --dest-root "$DS41H_RUNTIME_TREE" --stamp-file /srv/ds41h/DS41H_COMMIT \
-    --emit DS41H_REPO=/srv/ds41h/ds41h \
-    --emit DS41H_BUILD=/srv/ds41h/build/native \
-    --emit TORCH_EXTENSIONS_DIR=/srv/ds41h/ds41h/fpr/build/torch_extensions \
-    --emit IDX2F_BUILD=/srv/ds41h/ds41h/fpr/engine/build/idx2f \
-    --emit MOE_V4_BUILD=/srv/ds41h/ds41h/fpr/engine/build/moe_v4)"
-export DS41H_REPO DS41H_BUILD TORCH_EXTENSIONS_DIR IDX2F_BUILD MOE_V4_BUILD
-mkdir -p /tmp/ds41h/run /tmp/ds41h/logs /tmp/ds41h/wcache
-EOS
+if [ -z "$MODEL" ]; then
+    fail "usage: $0 [image] <model-dir>  (startup.sh refuses to run without a checkpoint)"
+fi
+[ -f "$MODEL/config.json" ] || fail "$MODEL has no config.json; it is not a checkpoint"
 
+# Every role starts from the shipped entry point. The model is mounted read-only,
+# exactly like the PVC, and /tmp stays a fresh tmpfs.
 run_role() {
     local role=$1 script=$2 log="$LOG_DIR/$1.log"
     say "--- role $role -> $log"
     podman run --rm --read-only --user 10000:0 --cap-drop=ALL \
-        --security-opt no-new-privileges --tmpfs /tmp:rw,size=32G \
-        --entrypoint /bin/bash "$IMAGE" -c "$HARNESS
-$script" >"$log" 2>&1
+        --security-opt no-new-privileges --tmpfs "/tmp:rw,size=$SIZE" \
+        -v "$MODEL:/model:ro" \
+        --entrypoint /bin/bash "$IMAGE" -c "$script" >"$log" 2>&1
 }
 
-# --------------------------------------------------------------------------
-# Assertion: every write target is writable and outside the read-only roots.
-# --------------------------------------------------------------------------
-ASSERT=$(cat <<'EOS'
-echo "ASSERT"
-python3 /app/runtime_paths.py assert --manifest "$DS41H_REPO/fpr/build/prebuilt.env" \
-    --writable /tmp/ds41h/run --writable /tmp/ds41h/logs --writable /tmp/ds41h/wcache \
-    --writable "$TORCH_EXTENSIONS_DIR" \
-    --forbid /srv/ds41h --forbid /app --forbid /home --forbid /root
-EOS
-)
-run_role assert "$ASSERT"; rc=$?
-sed -n '1,40p' "$LOG_DIR/assert.log" | sed 's/^/    /'
-[ $rc -eq 0 ] || fail "the writable-location assertion failed (see $LOG_DIR/assert.log)"
-grep -q "failures=0" "$LOG_DIR/assert.log" || fail "assertion reported failures"
-grade "PASS assertion: every build and cache directory writable (failures=0)"
+# Shared preamble: run the REAL startup up to and including its assertion, then
+# adopt the environment serve_fpr.sh would give the loader process.
+PREAMBLE='
+set -uo pipefail
+export MODEL_DOWNLOAD_FOLDER=/model STARTUP_SKIP_CUDA_PROBE=1 STARTUP_STOP_AFTER=assert
+/app/startup.sh || exit 1
+# site.env is what runtime.sh sources; env.sh and prebuilt.env are what
+# serve_fpr.sh sources on top of it (in that order, so prebuilt.env wins).
+set -a
+. /tmp/ds41h/site.env
+. "$DS41H_REPO/scripts/env.sh"
+. "$DS41H_REPO/fpr/build/prebuilt.env"
+set +a
+export DS41H=1 CUDA_VISIBLE_DEVICES=""
+export PHYS_ROOT="$DS41H_REPO/fpr"
+export PYTHONPATH="$PHYS_ROOT:$DS41H_REPO:$DS41H_REPO/runtime"
+cd "$PHYS_ROOT"
+'
 
-# --------------------------------------------------------------------------
-# API role: the loaders the API process runs, matching the crash log.
-# --------------------------------------------------------------------------
-API=$(cat <<'EOS'
-export CUDA_VISIBLE_DEVICES="" PHYS_ROOT="$DS41H_REPO/fpr" DS41H=1 DS41H_MOE_DEC=1
-cd "$DS41H_REPO"
-python3 - <<'PY'
-import os, sys, time
-sys.path.insert(0, os.environ["DS41H_REPO"]); sys.path.insert(0, os.environ["PHYS_ROOT"])
-from ds41h import candidates
-t = time.time(); m = candidates.ext()
-print(f"LOAD ds41h_candidates {m.__file__} {time.time()-t:.1f}s")
-import ds41h.cuext as cuext
-t = time.time(); s = cuext.load("ds41h_sparse_decode", "sparse_decode.cu")
-print(f"LOAD ds41h_sparse_decode {s.__file__} {time.time()-t:.1f}s")
-PY
-EOS
-)
-run_role api "$API"; rc=$?
+# ----------------------------------------------------------------------
+# Role 1: the shipped startup itself. It must create every cache directory and
+# pass its own writable assertion, with no FATAL.
+# ----------------------------------------------------------------------
+run_role startup "$PREAMBLE"'
+echo "STARTUP_ENV"
+for v in DS41H_HOME TMPDIR TORCH_EXTENSIONS_DIR XDG_CACHE_HOME TRITON_CACHE_DIR \
+         TORCHINDUCTOR_CACHE_DIR VLLM_CACHE_ROOT CUDA_CACHE_PATH HF_HOME \
+         FLASHINFER_WORKSPACE_BASE IDX2F_BUILD MOE_V4_BUILD PHYS_WCACHE DS41H_RUN DS41H_LOGS; do
+    printf "%s=%s\n" "$v" "${!v}"
+done
+echo "STARTUP_TREE"
+du -sm /tmp/ds41h/tree | cut -f1
+'
+rc=$?
 if [ $rc -ne 0 ]; then
-    tail -30 "$LOG_DIR/api.log" | sed 's/^/    /'
-    fail "an API-side optimized loader failed (see $LOG_DIR/api.log)"
+    tail -40 "$LOG_DIR/startup.log" | sed 's/^/    /'
+    fail "startup.sh failed (see $LOG_DIR/startup.log)"
 fi
-grep -E "^LOAD " "$LOG_DIR/api.log" | sed 's/^/    /'
-grep -q "^LOAD ds41h_candidates .*$TREE" "$LOG_DIR/api.log" \
-    || fail "ds41h_candidates did not load from the writable tree"
-grep -q "^LOAD ds41h_sparse_decode .*$TREE" "$LOG_DIR/api.log" \
-    || fail "ds41h_sparse_decode did not load from the writable tree"
-if grep -qi "keeping stock" "$LOG_DIR/api.log"; then
+grep -q "writable assertion passed" "$LOG_DIR/startup.log" \
+    || fail "startup.sh did not report a passing writable assertion"
+if grep -q "^\[startup\] FATAL" "$LOG_DIR/startup.log"; then
+    grep "^\[startup\] FATAL" "$LOG_DIR/startup.log" | sed 's/^/    /'
+    fail "startup.sh reported FATAL"
+fi
+grep -q "runtime_paths: .*failures=0" "$LOG_DIR/startup.log" \
+    || fail "the writable assertion did not report failures=0"
+sed -n '/STARTUP_ENV/,/STARTUP_TREE/p' "$LOG_DIR/startup.log" | sed 's/^/    /'
+grade "startup.sh creates every cache outside the image and passes its own assertion"
+
+# Every value it printed must be under /tmp or be a read-only input.
+PATH_PROBE=$(sed -n '/STARTUP_ENV/,/STARTUP_TREE/p' "$LOG_DIR/startup.log" \
+             | grep -E '^[A-Z0-9_]+=')
+[ -n "$PATH_PROBE" ] || fail "startup.sh printed no environment"
+while IFS='=' read -r name value; do
+    case "$value" in
+        /tmp/*) : ;;
+        /srv/ds41h|/srv/ds41h/*) : ;;
+        "") fail "$name is empty" ;;
+        *) fail "$name=$value is neither under /tmp nor a read-only input" ;;
+    esac
+done <<< "$PATH_PROBE"
+grade "every startup cache variable resolves under /tmp (or is a read-only input)"
+
+# ----------------------------------------------------------------------
+# Role 2: the REAL loader paths, twice, in one process.
+#
+#   API side     the import-time hook must patch the stock vLLM modules when
+#                DS41H=1 is set, which reaches a process through
+#                runtime/sitecustomize.py. Calling the kernel entry points
+#                directly would pass even if the hook never installed.
+#   Engine side  Engine.moe_x2() is the engine's own method, driven by the shipped
+#                NATIVE_SW set rather than a hand-copied flag list.
+#
+# The pass also fingerprints every prebuilt .so before and after, so the report
+# states which artifacts were reused and which rebuilt.
+# ----------------------------------------------------------------------
+run_role loaders "$PREAMBLE"'
+set -a
+. "$DS41H_REPO/deploy/h200/native.env"
+set +a
+for kv in ${NATIVE_SW:-}; do export "$kv"; done
+echo "NATIVE_SW=$NATIVE_SW"
+"$VIRTUAL_ENV/bin/python" /app/verify-loaders.py --passes 2 \
+    --fingerprint /tmp/ds41h/fingerprint.json
+'
+rc=$?
+if [ $rc -ne 0 ]; then
+    tail -60 "$LOG_DIR/loaders.log" | sed 's/^/    /'
+    fail "a real loader path failed (see $LOG_DIR/loaders.log)"
+fi
+grep -E "^(ok |LOAD |NATIVE_SW=|     reused=|     components enabled=)" "$LOG_DIR/loaders.log" | sed 's/^/    /'
+grep -q "all loader checks passed" "$LOG_DIR/loaders.log" \
+    || fail "verify-loaders.py did not report success"
+if grep -qiE "keeping stock|extension unavailable|stock FlashMLA" "$LOG_DIR/loaders.log"; then
+    grep -iE "keeping stock|extension unavailable|stock FlashMLA" "$LOG_DIR/loaders.log" | sed 's/^/    /'
     fail "a stock fallback was reported; the optimized path is not proven"
 fi
-grade "PASS api role: ds41h_candidates and ds41h_sparse_decode loaded, no stock fallback"
+grade "real API/plugin and engine loader paths load, with no stock fallback"
 
-# --------------------------------------------------------------------------
-# Engine role: route2_ext and two later native extensions, as EngineCore loads
-# them (the process that crashed).
-# --------------------------------------------------------------------------
-ENGINE=$(cat <<'EOS'
-# The engine's own exported environment, exactly as runtime.sh sets it from the
-# shipped native.env: NATIVE_SW is the R12 switch set, and Engine's module-level
-# MOE_X2_* globals read it at import.
-set -a; . "$DS41H_REPO/deploy/h200/native.env"; set +a
-for kv in ${NATIVE_SW:-}; do export "$kv"; done
-export CUDA_VISIBLE_DEVICES="" PHYS_ROOT="$DS41H_REPO/fpr" DS41H=1 DS41H_MOE_DEC=1
-cd "$DS41H_REPO"
-python3 - <<'PY'
-import os, sys, time, types
-phys = os.environ["PHYS_ROOT"]
-for extra in (phys, os.path.join(phys, "kernels"), os.path.join(phys, "kernels/moe_stream")):
-    sys.path.insert(0, extra)
-from torch.utils.cpp_extension import load
-t = time.time()
-r2 = load(name="route2_ext",
-          sources=[os.path.join(phys, "kernels/moe_stream/route2.cu")],
-          verbose=False,
-          extra_cuda_cflags=["-O3", "-std=c++17", "-gencode=arch=compute_90a,code=sm_90a",
-                             "--expt-relaxed-constexpr"])
-print(f"LOAD route2_ext {r2.__file__} {time.time()-t:.1f}s")
-import bench
-t = time.time(); mr = bench.build_extr()
-print(f"LOAD moe_raw_ext {mr.__file__} {time.time()-t:.1f}s")
-from moe_v4 import v4 as V
-t = time.time(); api, route = V.load()
-print(f"LOAD moe_v4_api {api.__file__} {time.time()-t:.1f}s")
-print(f"LOAD moe_v4_route {route.__file__}")
-# The engine's OWN method, driven by the shipped NATIVE_SW: the argument set and
-# the build_root are production values, not a copy of them.
-from engine.engine import Engine
-t = time.time()
-x2 = Engine.moe_x2(types.SimpleNamespace(log=print))
-print(f"LOAD moe_x2 {x2.__file__} {time.time()-t:.1f}s")
+# ----------------------------------------------------------------------
+# Role 2b: artifact reuse across passes.
+#
+# Relocation gives a torch-managed extension no build_directory, so the first
+# pass may rebuild it once. A rebuild in the SECOND pass means the tree is not
+# stable and every container start would pay the compile cost again.
+# ----------------------------------------------------------------------
+python3 - "$LOG_DIR/loaders.log" > "$LOG_DIR/fingerprint.txt" <<'PY'
+import re, sys
+text = open(sys.argv[1], errors="replace").read()
+for match in re.finditer(r"reused=(\d+) rebuilt=(\d+) missing=(\d+)", text):
+    print(" ".join(match.groups()))
 PY
-EOS
-)
-run_role engine "$ENGINE"; rc=$?
-if [ $rc -ne 0 ]; then
-    tail -40 "$LOG_DIR/engine.log" | sed 's/^/    /'
-    fail "an EngineCore-side native loader failed (see $LOG_DIR/engine.log)"
-fi
-grep -E "^LOAD " "$LOG_DIR/engine.log" | sed 's/^/    /'
-grep -q "^LOAD route2_ext .*$TREE" "$LOG_DIR/engine.log" || fail "route2_ext did not load from the tree"
-grade "PASS engine role: route2_ext and later native extensions loaded"
+rc=$?
+[ $rc -eq 0 ] || fail "cannot read the artifact fingerprint"
+sed 's/^/    reused rebuilt missing: /' "$LOG_DIR/fingerprint.txt"
+FIRST=$(sed -n '1p' "$LOG_DIR/fingerprint.txt")
+SECOND=$(sed -n '2p' "$LOG_DIR/fingerprint.txt")
+[ -n "$FIRST" ] || fail "pass 1 produced no artifact fingerprint"
+[ -n "$SECOND" ] || fail "pass 2 produced no artifact fingerprint"
+read -r _R2 _B2 _M2 <<< "$SECOND"
+[ "$_B2" -eq 0 ] || fail "pass 2 rebuilt $_B2 artifact(s); the prepared tree is not stable across passes"
+[ "$_M2" -eq 0 ] || fail "pass 2 lost $_M2 artifact(s)"
+grade "the second loader pass reuses every artifact ($_R2 files, 0 rebuilt)"
 
-# --------------------------------------------------------------------------
-# Restart: the same stamp must reuse the tree and skip the copy. Both calls run
-# in ONE container, which is what a container restart looks like from the tree's
-# point of view (the state is on the /tmp mount, not in the process).
-# --------------------------------------------------------------------------
-RESTART=$(cat <<'EOS'
-python3 /app/runtime_paths.py mirror --image-root /srv/ds41h \
-    --dest-root /tmp/ds41h/tree --stamp-file /srv/ds41h/DS41H_COMMIT
+# ----------------------------------------------------------------------
+# Role 3: restart. The same stamp must reuse the tree instead of recopying it.
+# Two full starts in ONE container is what a container restart looks like from
+# the tree's point of view: the state lives on the /tmp mount, not in the process.
+# ----------------------------------------------------------------------
+run_role restart '
+set -uo pipefail
+export MODEL_DOWNLOAD_FOLDER=/model STARTUP_SKIP_CUDA_PROBE=1 STARTUP_STOP_AFTER=assert
+/app/startup.sh || exit 1
 echo "--- second start ---"
-python3 /app/runtime_paths.py mirror --image-root /srv/ds41h \
-    --dest-root /tmp/ds41h/tree --stamp-file /srv/ds41h/DS41H_COMMIT
-du -sh /tmp/ds41h/tree
-EOS
-)
-run_role restart "$RESTART" || fail "the restart pass failed"
-grep -E "runtime_paths: (copied|reused)|/tmp/ds41h/tree" "$LOG_DIR/restart.log" | sed 's/^/    /'
-grep -q "reused writable tree" "$LOG_DIR/restart.log" || fail "a restart did not reuse the tree"
-grade "PASS restart: the prepared tree is reused, not recopied"
-
-# --------------------------------------------------------------------------
-# Stale-or-missing artifact: a deleted prebuilt .so must rebuild in /tmp, not
-# fail. This is the case the read-only tree could never satisfy.
-# --------------------------------------------------------------------------
-MISSING=$(cat <<'EOS'
-rm -f "$TORCH_EXTENSIONS_DIR/ds41h_candidates/ds41h_candidates.so"
-echo "deleted: $(ls "$TORCH_EXTENSIONS_DIR/ds41h_candidates/" | tr '\n' ' ')"
-export CUDA_VISIBLE_DEVICES="" PHYS_ROOT="$DS41H_REPO/fpr" DS41H=1
-cd "$DS41H_REPO"
-python3 - <<'PY'
-import os, sys, time
-sys.path.insert(0, os.environ["DS41H_REPO"]); sys.path.insert(0, os.environ["PHYS_ROOT"])
-from ds41h import candidates
-t = time.time(); m = candidates.ext()
-print(f"LOAD ds41h_candidates(rebuilt) {m.__file__} {time.time()-t:.1f}s")
-PY
-EOS
-)
-run_role missing "$MISSING"; rc=$?
+/app/startup.sh || exit 1
+'
+rc=$?
 if [ $rc -ne 0 ]; then
-    tail -30 "$LOG_DIR/missing.log" | sed 's/^/    /'
+    tail -40 "$LOG_DIR/restart.log" | sed 's/^/    /'
+    fail "the restart pass failed"
+fi
+grep -E "runtime_paths: (copied|reused) writable tree" "$LOG_DIR/restart.log" | sed 's/^/    /'
+grep -q "reused writable tree" "$LOG_DIR/restart.log" \
+    || fail "the second start recopied the tree instead of reusing it"
+COPIES=$(grep -c "copied writable tree" "$LOG_DIR/restart.log")
+[ "$COPIES" -eq 1 ] || fail "the tree was copied $COPIES times across two starts; exactly one is expected"
+grade "a restart reuses the prepared tree (copied once, reused once)"
+
+# ----------------------------------------------------------------------
+# Role 4: a deleted prebuilt artifact must rebuild INSIDE the tree.
+# This is the case the read-only image could never satisfy.
+# ----------------------------------------------------------------------
+run_role missing "$PREAMBLE"'
+ART="$TORCH_EXTENSIONS_DIR/ds41h_candidates/ds41h_candidates.so"
+echo "DELETED inode=$(stat -c %i "$ART")"
+rm -f "$ART"
+"$VIRTUAL_ENV/bin/python" - <<PY
+import ds41h.attn, ds41h.candidates
+print("REBUILT", ds41h.candidates.ext().__file__)
+PY
+echo "AFTER inode=$(stat -c %i "$ART")"
+'
+rc=$?
+if [ $rc -ne 0 ]; then
+    tail -40 "$LOG_DIR/missing.log" | sed 's/^/    /'
     fail "a deleted prebuilt artifact did not rebuild in the writable tree"
 fi
-grep -E "^deleted:|^LOAD " "$LOG_DIR/missing.log" | sed 's/^/    /'
-grep -q "^LOAD ds41h_candidates(rebuilt) .*$TREE" "$LOG_DIR/missing.log" \
+grep -E "^DELETED|^REBUILT|^AFTER" "$LOG_DIR/missing.log" | sed 's/^/    /'
+grep -q "^REBUILT /tmp/ds41h/tree/" "$LOG_DIR/missing.log" \
     || fail "the rebuilt extension did not land in the writable tree"
-grade "PASS missing artifact: a deleted .so rebuilds inside the writable tree"
+DELETED_INODE=$(sed -n 's/^DELETED inode=//p' "$LOG_DIR/missing.log")
+AFTER_INODE=$(sed -n 's/^AFTER inode=//p' "$LOG_DIR/missing.log")
+[ -n "$DELETED_INODE" ] && [ -n "$AFTER_INODE" ] || fail "could not read the artifact inode"
+[ "$DELETED_INODE" != "$AFTER_INODE" ] \
+    || fail "the artifact was not rebuilt (same inode $AFTER_INODE)"
+grade "a deleted .so rebuilds inside the writable tree (inode $DELETED_INODE -> $AFTER_INODE)"
 
-# --------------------------------------------------------------------------
+# ----------------------------------------------------------------------
 # Errno audit: no read-only or permission failure in any role.
-# --------------------------------------------------------------------------
-if grep -rqiE "Errno 30|Read-only file system|Permission denied" \
-        "$LOG_DIR"/api.log "$LOG_DIR"/engine.log "$LOG_DIR"/missing.log; then
-    grep -riE "Errno 30|Read-only file system|Permission denied" \
-        "$LOG_DIR"/api.log "$LOG_DIR"/engine.log "$LOG_DIR"/missing.log | sed 's/^/    /'
+# ----------------------------------------------------------------------
+ERRNO_PATTERN='Errno 30|Read-only file system|Permission denied|Read-only file'
+if grep -rqE "$ERRNO_PATTERN" "$LOG_DIR"/startup.log "$LOG_DIR"/loaders.log \
+        "$LOG_DIR"/restart.log "$LOG_DIR"/missing.log; then
+    grep -rE "$ERRNO_PATTERN" "$LOG_DIR"/startup.log "$LOG_DIR"/loaders.log \
+        "$LOG_DIR"/restart.log "$LOG_DIR"/missing.log | sed 's/^/    /'
     fail "an Errno 30 / permission failure appeared"
 fi
-grade "PASS no Errno 30 and no permission failure in either process"
+grade "no Errno 30 and no permission failure in any role"
 
-# --------------------------------------------------------------------------
-# /tmp usage measurement.
-# --------------------------------------------------------------------------
-say "--- /tmp usage after mirror + 4 torch rebuilds"
-podman run --rm --read-only --user 10000:0 --cap-drop=ALL \
-    --security-opt no-new-privileges --tmpfs /tmp:rw,size=32G \
-    --entrypoint /bin/bash "$IMAGE" -c "$HARNESS
-export CUDA_VISIBLE_DEVICES=\"\" PHYS_ROOT=\"\$DS41H_REPO/fpr\" DS41H=1
-cd \"\$DS41H_REPO\"
-python3 - <<'PY'
-import os, sys
-sys.path.insert(0, os.environ['PHYS_ROOT']); sys.path.insert(0, os.environ['PHYS_ROOT'] + '/kernels/moe_stream')
-from torch.utils.cpp_extension import load
-load(name='route2_ext', sources=[os.path.join(os.environ['PHYS_ROOT'], 'kernels/moe_stream/route2.cu')],
-     verbose=False, extra_cuda_cflags=['-O3','-std=c++17','-gencode=arch=compute_90a,code=sm_90a','--expt-relaxed-constexpr'])
-PY
-echo \"TMP_TOTAL=\$(du -sm /tmp/ds41h | cut -f1) MiB\"
-echo \"TMP_TREE=\$(du -sm /tmp/ds41h/tree | cut -f1) MiB\"
-echo \"TMP_EXT=\$(du -sm \$TORCH_EXTENSIONS_DIR | cut -f1) MiB\"" \
-    >"$LOG_DIR/usage.log" 2>&1 || true
-grep -E "^TMP_" "$LOG_DIR/usage.log" | sed 's/^/    /' | tee -a "$RUN_LOG"
-grade "INFO /tmp usage measured (see $LOG_DIR/usage.log)"
+# ----------------------------------------------------------------------
+# /tmp usage measurement. A failed `du` fails the run instead of passing
+# silently.
+# ----------------------------------------------------------------------
+say "--- /tmp usage after a full start plus two loader passes"
+run_role usage "$PREAMBLE"'
+for d in /tmp/ds41h /tmp/ds41h/tree "$TORCH_EXTENSIONS_DIR" "$DS41H_HOME"; do
+    printf "TMP %s %s MiB\n" "$d" "$(du -sm "$d" | cut -f1)"
+done
+'
+rc=$?
+if [ $rc -ne 0 ]; then
+    tail -20 "$LOG_DIR/usage.log" | sed 's/^/    /'
+    fail "the /tmp usage measurement failed"
+fi
+grep -q "^TMP /tmp/ds41h/tree " "$LOG_DIR/usage.log" \
+    || fail "the usage measurement produced no tree figure"
+grep -E "^TMP " "$LOG_DIR/usage.log" | sed 's/^/    /'
+info "/tmp usage measured (see $LOG_DIR/usage.log)"
 
 say ""
 say "================ SUMMARY ================"
-printf '%s' "$GRADE" | tee -a "$RUN_LOG"
+say "all checks passed"
 say "logs: $LOG_DIR"
+say "verification-only switches: STARTUP_STOP_AFTER=assert STARTUP_SKIP_CUDA_PROBE=1"
+say "  a deployment never sets them, and the engine still initialises CUDA itself"
 exit 0

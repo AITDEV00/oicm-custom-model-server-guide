@@ -121,8 +121,18 @@ export HUMMING_TMP_DIR="$DS41H_HOME/cache/humming/tmp"
 export QUACK_CACHE_DIR="$DS41H_HOME/cache/quack"
 export TILELANG_CACHE_DIR="$DS41H_HOME/cache/tilelang"
 export CUDA_CACHE_MAXSIZE="${CUDA_CACHE_MAXSIZE:-4294967296}"
-mkdir -p "$DS41H_HOME" "$UV_CACHE_DIR" "$PIP_CACHE_DIR" "$DG_JIT_CACHE_DIR" \
-         "$HUMMING_CACHE_DIR" "$HUMMING_TMP_DIR" "$QUACK_CACHE_DIR" "$TILELANG_CACHE_DIR" 2>/dev/null || true
+# Every directory is created and checked. `mkdir ... || true` would turn a
+# read-only location into a silent failure that surfaces much later as a JIT
+# error inside a worker, so each one fails the start instead.
+for _cache_dir in "$DS41H_HOME" "$UV_CACHE_DIR" "$PIP_CACHE_DIR" \
+                  "$DG_JIT_CACHE_DIR" "$HUMMING_CACHE_DIR" \
+                  "$HUMMING_TMP_DIR" "$QUACK_CACHE_DIR" "$TILELANG_CACHE_DIR"; do
+    mkdir -p "${_cache_dir}" \
+        || fatal "cannot create cache directory ${_cache_dir}"
+    [ -w "${_cache_dir}" ] \
+        || fatal "cache directory ${_cache_dir} is not writable"
+done
+unset _cache_dir
 
 # HF_HOME and TMPDIR are re-derived by env.sh from DS41H_HOME, which is now
 # writable. HF_HOME is only used for tokenizer/config reads on an air-gapped
@@ -172,7 +182,13 @@ PY
 
 _HOST_CUDA="$(nvidia-smi 2>/dev/null | grep -oE 'CUDA Version: [0-9.]+' | head -1 || true)"
 
-if _cuda_probe; then
+# STARTUP_SKIP_CUDA_PROBE=1 skips the GPU check and is ONLY for the verification
+# harness on a host without an accelerator. It cannot hide a real failure: the
+# engine still has to initialise CUDA itself, so a deployment that set it would
+# fail later with a worse error. Every other startup step still runs.
+if [ "${STARTUP_SKIP_CUDA_PROBE:-0}" = "1" ]; then
+    say "WARNING: STARTUP_SKIP_CUDA_PROBE=1 -- the CUDA probe is skipped (verification only)"
+elif _cuda_probe; then
     say "native host driver is sufficient for the image CUDA (${_HOST_CUDA:-unknown}); forward-compat NOT needed"
 else
     _probe_rc=$?
@@ -276,24 +292,53 @@ EOF
 export SITE_ENV
 say "site.env: ${SITE_ENV}"
 
+# The Engram host tables are the ONE approved exception: they are memory-backed
+# and ~195 GiB, so they belong in /dev/shm and not in the cache tree. Defining it
+# here lets the assertion verify the exception instead of assuming it.
+export DS41H_ENGRAM_HOST_DIR="${DS41H_ENGRAM_HOST_DIR:-/dev/shm}"
+
 # --- 9b. Writable-location assertion -------------------------------------------
 # Runs BEFORE the weight conversion and before any JIT work: both are long, and a
-# read-only build directory must not be discovered after them. The targets come
-# from the manifest the release generates plus the runtime directories this
-# harness writes, so a build directory the release adds later is covered without
-# naming any extension.
+# generated-write location outside /tmp must not be discovered after them.
+#
+# The targets are read from the environment the ENGINE will see, not from this
+# script's own exports. That matters because scripts/env.sh and
+# fpr/build/prebuilt.env both overwrite cache variables after startup.sh has
+# finished, and a local `[ -w ... ]` test on an earlier value proves nothing.
+# Sourcing happens in a subshell so no switch file can change this process.
+_ENV_SNAPSHOT="${DS41H_RUN}/effective-env.txt"
+(
+    set -e
+    # The exact order serve_fpr.sh uses.
+    # shellcheck disable=SC1090
+    source "${REPO}/scripts/env.sh"
+    # shellcheck disable=SC1090
+    [ -f "${REPO}/fpr/build/prebuilt.env" ] && source "${REPO}/fpr/build/prebuilt.env"
+    # TMPDIR and every cache variable must also survive a child process, so make
+    # the resolved value visible and machine-readable.
+    env
+) > "${_ENV_SNAPSHOT}" || fatal "cannot capture the effective environment"
+
 python3 "${RUNTIME_PATHS}" assert \
     --manifest "${REPO}/fpr/build/prebuilt.env" \
+    --env-file "${_ENV_SNAPSHOT}" \
+    --allow-root /tmp \
+    --allow-exact "DS41H_ENGRAM_HOST_DIR=/dev/shm" \
     --writable "${DS41H_RUN}" \
     --writable "${DS41H_LOGS}" \
     --writable "${PHYS_WCACHE}" \
-    --writable "${TORCH_EXTENSIONS_DIR}" \
-    --forbid "${IMAGE_HOME}" \
-    --forbid "${BASE_PATH}" \
-    --forbid /app \
-    --forbid /home \
-    --forbid /root \
-    || fatal "a build or cache directory is not writable (see above)"
+    || fatal "a generated-write location is outside /tmp or is not writable (see above)"
+say "writable assertion passed (log ${_ENV_SNAPSHOT})"
+
+# STARTUP_STOP_AFTER=assert runs everything above -- the real DS41H_HOME and
+# cache derivation, the tree mirror, site.env and the effective-environment
+# assertion -- and then exits 0. The verification harness uses it so it exercises
+# THIS script instead of a hand-built environment that can drift from it. It must
+# never be set in a deployment.
+if [ "${STARTUP_STOP_AFTER:-}" = "assert" ]; then
+    say "STARTUP_STOP_AFTER=assert: stopping after the writable assertion (verification mode)"
+    exit 0
+fi
 
 # --- 10. Optional: build the converted-weight cache ----------------------------
 # WEIGHTS=auto (default) builds it when PHYS_WCACHE has no entries yet. It is
@@ -309,10 +354,14 @@ case "${WEIGHTS:-auto}" in
 esac
 if [ "${_need_weights}" -eq 1 ]; then
     say "building the converted-weight cache in ${PHYS_WCACHE} (CPU only, reads the checkpoint; this is the long first start)"
+    # pipefail is set, but `tee` alone would still report its own status; the
+    # explicit PIPESTATUS check makes a build failure fail the start.
     # shellcheck disable=SC1090
     ( set -e; source "${SITE_ENV}"; cd "${REPO}";
       STEPS=weights MAX_JOBS="${MAX_JOBS:-8}" bash deploy/h200/build_native.sh ) \
-        2>&1 | tee "${DS41H_LOGS}/build_weights.log" || fatal "weight-cache build failed (log ${DS41H_LOGS}/build_weights.log)"
+        2>&1 | tee "${DS41H_LOGS}/build_weights.log"
+    _weight_rc=${PIPESTATUS[0]}
+    [ "${_weight_rc}" -eq 0 ] || fatal "weight-cache build failed rc=${_weight_rc} (log ${DS41H_LOGS}/build_weights.log)"
     say "weight cache ready"
 else
     say "weight cache already present: ${PHYS_WCACHE}"
@@ -329,7 +378,6 @@ if [ "${_shm_gb}" -lt 200 ]; then
     say "WARNING: /dev/shm is ${_shm_gb} GiB. The Engram host tables need ~195 GiB."
     say "         Raise the shm emptyDir in the deployment (256Gi, medium: Memory)."
 fi
-export DS41H_ENGRAM_HOST_DIR="${DS41H_ENGRAM_HOST_DIR:-/dev/shm}"
 
 # --- 12. OICM EXTRA_ARGS -------------------------------------------------------
 # The operator's "Model Server Arguments" text becomes a NUL-separated token

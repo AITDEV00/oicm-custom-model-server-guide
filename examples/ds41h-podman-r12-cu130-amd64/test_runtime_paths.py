@@ -188,48 +188,116 @@ def test_rewrite_leaves_an_already_mapped_manifest_alone() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Part 3: the assertion refuses a read-only or forbidden target
+# Part 3: the assertion fails closed
 # ---------------------------------------------------------------------------
-def _assert_cmd(manifest: Path, writable: list[Path], forbid: list[Path]) -> list[str]:
-    argv = ["assert", "--manifest", str(manifest)]
-    for path in writable:
-        argv += ["--writable", str(path)]
-    for path in forbid:
-        argv += ["--forbid", str(path)]
-    return argv
+def _assert(manifest: Path, env: dict[str, str], *, allow: list[Path],
+            allow_exact: list[tuple[str, Path]] = (), writable: list[Path] = ()) -> int:
+    """Run the assertion exactly as startup.sh does, through the CLI."""
+    with tempfile.TemporaryDirectory() as tmp:
+        env_file = Path(tmp) / "env.txt"
+        env_file.write_text("".join(f"{k}={v}\n" for k, v in env.items()))
+        argv = ["assert", "--manifest", str(manifest), "--env-file", str(env_file)]
+        for root in allow:
+            argv += ["--allow-root", str(root)]
+        for name, path in allow_exact:
+            argv += ["--allow-exact", f"{name}={path}"]
+        for path in writable:
+            argv += ["--writable", str(path)]
+        return rp.main(argv)
 
 
-def test_assert_accepts_writable_targets_and_rejects_forbidden_ones() -> None:
+def test_assert_only_allows_tmp_and_the_engram_exception() -> None:
+    """A generated write outside /tmp fails; the Engram variable is the only
+    exception, and only inside its own root."""
     with tempfile.TemporaryDirectory() as root:
         root = Path(root)
-        good = root / "writable"
-        bad = root / "readonly"
-        bad.mkdir()
+        tree = root / "tree"          # stands in for /tmp/ds41h/tree
+        tree.mkdir()
+        image = root / "image"
+        image.mkdir()
         manifest = root / "prebuilt.env"
-        manifest.write_text(f"export TORCH_EXTENSIONS_DIR={good}/ext\n")
+        manifest.write_text(f"export TORCH_EXTENSIONS_DIR={tree}/ext\n")
+        shm = root / "shm"
 
-        assert rp.main(_assert_cmd(manifest, [good / "run"], [])) == 0
+        assert _assert(manifest, {"TMPDIR": f"{tree}/tmp"}, allow=[tree]) == 0
 
-        # a target inside a forbidden root fails even when the root is writable,
-        # because the container never grants that write
-        assert rp.main(_assert_cmd(manifest, [good], [root])) == 1, \
-            "a target inside a forbidden root must fail"
+        # the defect: a manifest value that still points at the read-only image
+        stale = root / "stale.env"
+        stale.write_text(f"export TORCH_EXTENSIONS_DIR={image}/ext\n")
+        assert _assert(stale, {}, allow=[tree]) == 1, \
+            "a manifest target inside the read-only image must fail"
 
-        # a real permission failure is reported, not swallowed
-        if os.getuid() != 0:
-            bad.chmod(0o500)
-            try:
-                assert rp.main(_assert_cmd(manifest, [bad / "ext"], [])) == 1, \
-                    "an unwritable directory must fail"
-            finally:
-                bad.chmod(0o700)
+        # an inherited cache variable outside /tmp is a generated write too
+        assert _assert(manifest, {"TRITON_CACHE_DIR": f"{image}/triton"},
+                       allow=[tree]) == 1, \
+            "an inherited cache variable outside /tmp must fail"
+
+        # the Engram exception, and only under its own root
+        assert _assert(manifest, {"DS41H_ENGRAM_HOST_DIR": str(shm)},
+                       allow=[tree], allow_exact=[("DS41H_ENGRAM_HOST_DIR", shm)]) == 0
+        assert _assert(manifest, {"DS41H_ENGRAM_HOST_DIR": f"{image}/shm"},
+                       allow=[tree], allow_exact=[("DS41H_ENGRAM_HOST_DIR", shm)]) == 1, \
+            "the Engram exception must not cover another directory"
+
+        # read-only inputs and path lists are not write targets
+        assert _assert(manifest, {"VIRTUAL_ENV": f"{image}/venv",
+                                  "MODEL": "/model",
+                                  "LD_LIBRARY_PATH": f"{image}/lib:/usr/lib"},
+                       allow=[tree]) == 0
 
 
-def test_assert_requires_the_manifest() -> None:
-    """A missing manifest means no prebuilt build directories: fail loudly."""
+def test_assert_fails_closed_on_missing_inputs() -> None:
+    """No environment snapshot, no manifest or no allow-root must be refused.
+
+    argparse exits 2 on a missing required option and the command returns 1 on
+    every other refusal; both are failures, so the test accepts neither a 0 nor a
+    silently ignored value.
+    """
+    def refused(argv: list[str]) -> bool:
+        try:
+            return rp.main(argv) != 0
+        except SystemExit as exc:          # argparse refused the invocation
+            return exc.code != 0
+
     with tempfile.TemporaryDirectory() as root:
-        missing = Path(root) / "prebuilt.env"
-        assert rp.main(_assert_cmd(missing, [], [])) == 1, "a missing manifest must fail"
+        root = Path(root)
+        manifest = root / "prebuilt.env"
+        manifest.write_text(f"export X={root}/x")
+        env_file = root / "env.txt"
+        env_file.write_text("")
+
+        assert refused(["assert", "--manifest", str(manifest),
+                        "--allow-root", str(root)]), \
+            "a missing --env-file must be refused"
+        assert refused(["assert", "--manifest", str(manifest),
+                        "--env-file", str(root / "absent"),
+                        "--allow-root", str(root)]), \
+            "an absent environment snapshot must be refused"
+        assert refused(["assert", "--manifest", str(root / "absent.env"),
+                        "--env-file", str(env_file)]), \
+            "a missing manifest must be refused"
+        assert refused(["assert", "--manifest", str(manifest),
+                        "--env-file", str(env_file)]), \
+            "an empty --allow-root must be refused"
+
+
+def test_assert_reports_a_permission_failure() -> None:
+    """A real permission error is reported, not swallowed."""
+    if os.getuid() == 0:
+        print("     skip: running as root")
+        return
+    with tempfile.TemporaryDirectory() as root:
+        root = Path(root)
+        locked = root / "locked"
+        locked.mkdir()
+        manifest = root / "prebuilt.env"
+        manifest.write_text(f"export TORCH_EXTENSIONS_DIR={locked}/ext\n")
+        locked.chmod(0o500)
+        try:
+            assert _assert(manifest, {}, allow=[root]) == 1, \
+                "an unwritable directory must fail"
+        finally:
+            locked.chmod(0o700)
 
 
 # ---------------------------------------------------------------------------
@@ -309,8 +377,9 @@ def main() -> int:
         ("mirror preserves modes/mtimes/links", test_mirror_preserves_modes_mtimes_and_links),
         ("mirror reuse and invalidation", test_mirror_reuses_a_matching_tree_and_rebuilds_a_stale_one),
         ("manifest rewrite is idempotent", test_rewrite_leaves_an_already_mapped_manifest_alone),
-        ("assert accepts and rejects", test_assert_accepts_writable_targets_and_rejects_forbidden_ones),
-        ("assert requires the manifest", test_assert_requires_the_manifest),
+        ("assert allows only /tmp + Engram", test_assert_only_allows_tmp_and_the_engram_exception),
+        ("assert fails closed on bad input", test_assert_fails_closed_on_missing_inputs),
+        ("assert reports permission failure", test_assert_reports_a_permission_failure),
         ("effective environment after the launch chain",
          test_effective_environment_after_env_sh_and_prebuilt_env),
         ("no write target outside the tree", test_no_source_tree_target_remains_in_the_mirror),

@@ -197,12 +197,14 @@ spec:
             # fallback and the source-tree mirror all live here.
             - name: tmp
               mountPath: /tmp
-            # The existing checkpoint PVC. readOnly: the engine never writes to
-            # the checkpoint; the weight cache goes to the PVC's separate
-            # subdirectory, see the env comment above.
+            # The checkpoint PVC. readOnly: true, because the engine never
+            # writes to the checkpoint and the converted-weight cache is
+            # generated output, which lives under /tmp (see PHYS_WCACHE). A
+            # writable mount here would only invite a write that a later
+            # read-only rollout then fails on.
             - name: model-pvc
               mountPath: /pvc-home
-              readOnly: false
+              readOnly: true
       volumes:
         - name: dshm
           emptyDir:
