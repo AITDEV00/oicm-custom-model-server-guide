@@ -21,9 +21,10 @@ again before changing the pod.
   copy, checks idempotence, and runs four parallel `attn8_L0_v1` builders. Passed.
 - Earlier-overlay full gate gave `59 55 4 0 -> 59 59 0 0`, child `59 59 0 0`.
   All seven required engine loaders, restart reuse and in-place rebuild passed.
-- The exact final image gate writes `final-cache-repair-acceptance.log`. It is pending
-  completion; read its final line before citing its results.
-- Live logs: `crash-repair-h200.log`. NVLink log: `cache-repair-nvlink.log`.
+- **Exact final image full gate passed:** `final-cache-repair-acceptance.log`
+  ends with `all checks passed`. Counts are `59 55 4 0 -> 59 59 0 0`, child
+  `59 59 0 0`. All seven engine loaders, restart reuse and rebuild passed.
+- Live logs: `cache-repair-h200.log`. NVLink log: `cache-repair-nvlink.log`.
 - **EngineCore, `/health`, `/v1/models` and actual inference remain pending.**
   Do not report production readiness yet.
 
@@ -33,8 +34,8 @@ after the old read-only-write corrections; they are not the same root cause.
 
 | Repository | Branch | Pushed revision |
 |---|---|---|
-| `oicm-custom-model-server-guide` | `oicm-jyao-podman` | `c9cda8d`, plus the verification update after this line |
-| `devops-custom-models` | `main` | `378acea` |
+| `oicm-custom-model-server-guide` | `oicm-jyao-podman` | `a78caf2`, plus the final validation update after this line |
+| `devops-custom-models` | `main` | `edbf85d` |
 
 The image commit includes this handover, the patch-overlay workflow, and the
 read-only input correction. The deployment commit pins the immutable digest
