@@ -1,0 +1,856 @@
+{
+  "server_arguments": [
+    {
+      "name": "model_path",
+      "label": "model-path",
+      "required": true,
+      "type": "string",
+      "category": "model",
+      "desc": "Path to the model weights directory or Hugging Face model repo id."
+    },
+    {
+      "name": "served_model_name",
+      "label": "served-model-name",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "Override the model name returned by /v1/models. Must match the requested model name."
+    },
+    {
+      "name": "tokenizer_path",
+      "label": "tokenizer-path",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "Path to the tokenizer. Defaults to --model-path."
+    },
+    {
+      "name": "context_length",
+      "label": "context-length",
+      "required": false,
+      "type": "number",
+      "category": "model",
+      "desc": "The maximum context length of the model. Overrides the model config value."
+    },
+    {
+      "name": "dtype",
+      "label": "dtype",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "Data type for model weights and activations.",
+      "default": "auto",
+      "options": [
+        "auto",
+        "half",
+        "float16",
+        "bfloat16",
+        "float",
+        "float32"
+      ]
+    },
+    {
+      "name": "quantization",
+      "label": "quantization",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "Quantization method. Auto-detected from the model config when omitted.",
+      "options": [
+        "awq",
+        "fp8",
+        "gptq",
+        "w8a8_int8",
+        "w8a8_fp8",
+        "modelopt",
+        "modelopt_fp4",
+        "modelopt_mixed",
+        "compressed-tensors",
+        "mxfp4",
+        "mxfp8",
+        "nvfp4_online",
+        "gguf",
+        "bitsandbytes"
+      ]
+    },
+    {
+      "name": "kv_cache_dtype",
+      "label": "kv-cache-dtype",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "Data type of the KV cache. An fp8 type halves KV cache memory.",
+      "default": "auto",
+      "options": [
+        "auto",
+        "fp8_e5m2",
+        "fp8_e4m3",
+        "mxfp8",
+        "bf16",
+        "bfloat16",
+        "nvfp4",
+        "fp4_mx_block16"
+      ]
+    },
+    {
+      "name": "quantization_param_path",
+      "label": "quantization-param-path",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "JSON file with KV cache scaling factors. Supply it when the KV cache dtype is FP8; otherwise the scales default to 1.0."
+    },
+    {
+      "name": "trust_remote_code",
+      "label": "trust-remote-code",
+      "required": false,
+      "type": "boolean",
+      "category": "model",
+      "desc": "Trust remote code from Hugging Face when loading custom model architectures. Native SGLang architectures need it off.",
+      "default": false
+    },
+    {
+      "name": "json_model_override_args",
+      "label": "json-model-override-args",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "desc": "JSON object that overrides model config defaults, for example a revised max_position_embeddings."
+    },
+    {
+      "name": "tp_size",
+      "label": "tp-size",
+      "required": false,
+      "type": "number",
+      "category": "parallel",
+      "desc": "Tensor-parallel size: how many GPUs shard each model layer.",
+      "default": 1
+    },
+    {
+      "name": "pp_size",
+      "label": "pp-size",
+      "required": false,
+      "type": "number",
+      "category": "parallel",
+      "desc": "Pipeline-parallel size.",
+      "default": 1
+    },
+    {
+      "name": "dp_size",
+      "label": "dp-size",
+      "required": false,
+      "type": "number",
+      "category": "parallel",
+      "desc": "Data-parallel size.",
+      "default": 1
+    },
+    {
+      "name": "ep_size",
+      "label": "ep-size",
+      "required": false,
+      "type": "number",
+      "category": "parallel",
+      "desc": "Expert-parallel size for MoE models. 1 or the tensor-parallel size.",
+      "default": 1
+    },
+    {
+      "name": "attn_dp_size",
+      "label": "attn-dp-size",
+      "required": false,
+      "type": "number",
+      "default": 1,
+      "category": "parallel",
+      "desc": "Attention data-parallel size: how many data-parallel attention groups share the TP group, one scheduler each, while the FFN stays tensor parallel. Alias --attention-data-parallel-size."
+    },
+    {
+      "name": "moe_dense_tp_size",
+      "label": "moe-dense-tp-size",
+      "required": false,
+      "type": "number",
+      "category": "parallel",
+      "desc": "TP size for MoE dense MLP layers. Use it when the MLP dimensions are smaller than the minimum GEMM dimension at a large TP size."
+    },
+    {
+      "name": "mem_fraction_static",
+      "label": "mem-fraction-static",
+      "required": false,
+      "type": "number",
+      "category": "memory",
+      "desc": "Fraction of GPU memory reserved for static allocation: weights plus the KV cache pool. Lower it on an out-of-memory error."
+    },
+    {
+      "name": "max_total_tokens",
+      "label": "max-total-tokens",
+      "required": false,
+      "type": "number",
+      "category": "memory",
+      "desc": "Fixed KV pool size in tokens. Normally left empty so the server derives it from mem-fraction-static."
+    },
+    {
+      "name": "max_running_requests",
+      "label": "max-running-requests",
+      "required": false,
+      "type": "number",
+      "category": "memory",
+      "desc": "Maximum number of concurrent running requests."
+    },
+    {
+      "name": "max_queued_requests",
+      "label": "max-queued-requests",
+      "required": false,
+      "type": "number",
+      "category": "memory",
+      "desc": "Maximum number of queued requests."
+    },
+    {
+      "name": "page_size",
+      "label": "page-size",
+      "required": false,
+      "type": "number",
+      "category": "memory",
+      "desc": "Number of tokens per KV page. 1 is the default; 16 to 128 enables paged prefix matching."
+    },
+    {
+      "name": "disable_radix_cache",
+      "label": "disable-radix-cache",
+      "required": false,
+      "type": "boolean",
+      "category": "memory",
+      "desc": "Disable the RadixAttention prefix cache. Leave it off to keep prefix reuse.",
+      "default": false
+    },
+    {
+      "name": "radix_eviction_policy",
+      "label": "radix-eviction-policy",
+      "required": false,
+      "type": "string",
+      "category": "memory",
+      "desc": "Eviction policy of the radix cache.",
+      "options": [
+        "lru",
+        "lfu",
+        "slru",
+        "priority",
+        "tlru",
+        "joint_lru",
+        "state_cost"
+      ]
+    },
+    {
+      "name": "schedule_policy",
+      "label": "schedule-policy",
+      "required": false,
+      "type": "string",
+      "category": "scheduling",
+      "desc": "Request scheduling policy. lpm sorts by reusable cached prefix.",
+      "options": [
+        "lpm",
+        "random",
+        "fcfs",
+        "dfs-weight",
+        "lof",
+        "priority",
+        "routing-key",
+        "hrrn",
+        "shortest-prefill-first"
+      ]
+    },
+    {
+      "name": "schedule_conservativeness",
+      "label": "schedule-conservativeness",
+      "required": false,
+      "type": "number",
+      "category": "scheduling",
+      "desc": "How conservative scheduling is. Raise it when requests are retracted frequently."
+    },
+    {
+      "name": "chunked_prefill_size",
+      "label": "chunked-prefill-size",
+      "required": false,
+      "type": "number",
+      "category": "scheduling",
+      "desc": "Maximum tokens in one prefill chunk. -1 disables chunked prefill."
+    },
+    {
+      "name": "max_prefill_tokens",
+      "label": "max-prefill-tokens",
+      "required": false,
+      "type": "number",
+      "category": "scheduling",
+      "desc": "Maximum tokens in a prefill batch."
+    },
+    {
+      "name": "prefill_decode_interval",
+      "label": "prefill-decode-interval",
+      "required": false,
+      "type": "number",
+      "category": "scheduling",
+      "desc": "Decode rounds to run after a prefill batch before the next prefill is scheduled. 0 disables it."
+    },
+    {
+      "name": "prefill_decode_interval_min_bs",
+      "label": "prefill-decode-interval-min-bs",
+      "required": false,
+      "type": "number",
+      "category": "scheduling",
+      "desc": "Apply prefill-decode-interval only while the running batch holds at least this many requests."
+    },
+    {
+      "name": "attention_backend",
+      "label": "attention-backend",
+      "required": false,
+      "type": "string",
+      "category": "kernel",
+      "desc": "Attention kernel backend. Left empty, it resolves per platform and model.",
+      "options": [
+        "triton",
+        "torch_native",
+        "flex_attention",
+        "dsa",
+        "qsa",
+        "unlimited_ocr_v2",
+        "dsv4",
+        "ernie55",
+        "fa3",
+        "fa4",
+        "flashinfer",
+        "llada2_cfg_flashinfer",
+        "flashmla",
+        "trtllm_mla",
+        "cutedsl_mla",
+        "trtllm_mha",
+        "hpc_ops",
+        "minicpm_flashattn",
+        "minicpm_flashinfer",
+        "aiter",
+        "wave",
+        "intel_amx",
+        "ascend",
+        "intel_xpu"
+      ]
+    },
+    {
+      "name": "moe_runner_backend",
+      "label": "moe-runner-backend",
+      "required": false,
+      "type": "string",
+      "category": "kernel",
+      "desc": "Routed-expert MoE kernel backend.",
+      "options": [
+        "auto",
+        "deep_gemm",
+        "triton",
+        "flashinfer_trtllm",
+        "experimental_sgl_trtllm",
+        "flashinfer_trtllm_routed",
+        "flashinfer_cutlass",
+        "flashinfer_mxfp4",
+        "flashinfer_cutedsl",
+        "flashinfer_megamoe",
+        "cutlass",
+        "aiter",
+        "marlin",
+        "humming",
+        "experimental_sgl_marlin",
+        "lora_cutedsl",
+        "lora_triton",
+        "lora_marlin",
+        "hpc_ops",
+        "gluon"
+      ]
+    },
+    {
+      "name": "fp4_gemm_runner_backend",
+      "label": "fp4-gemm-backend",
+      "required": false,
+      "type": "string",
+      "category": "kernel",
+      "desc": "NVFP4 GEMM backend. auto picks flashinfer_cutedsl on SM100 and marlin on SM80 to SM90.",
+      "options": [
+        "auto",
+        "flashinfer_cutlass",
+        "flashinfer_cudnn",
+        "flashinfer_cutedsl",
+        "flashinfer_trtllm",
+        "marlin"
+      ]
+    },
+    {
+      "name": "moe_a2a_backend",
+      "label": "moe-a2a-backend",
+      "required": false,
+      "type": "string",
+      "category": "kernel",
+      "desc": "MoE all-to-all transport. none uses the standard dispatcher.",
+      "options": [
+        "none",
+        "deepep",
+        "mooncake",
+        "nixl",
+        "mori",
+        "ascend_fuseep",
+        "flashinfer_nvlink_one_sided",
+        "megamoe",
+        "deepep_v2",
+        "ascend_ops",
+        "pplx",
+        "flashinfer_megamoe"
+      ]
+    },
+    {
+      "name": "grammar_backend",
+      "label": "grammar-backend",
+      "required": false,
+      "type": "string",
+      "category": "kernel",
+      "desc": "Constrained-decoding backend. Required for JSON schema output.",
+      "options": [
+        "xgrammar",
+        "outlines",
+        "llguidance",
+        "none"
+      ]
+    },
+    {
+      "name": "cuda_graph_max_bs_decode",
+      "label": "cuda-graph-max-bs-decode",
+      "required": false,
+      "type": "number",
+      "category": "kernel",
+      "desc": "Maximum batch size captured for the decode CUDA graph. Replaces the pre-1.0 --cuda-graph-max-bs."
+    },
+    {
+      "name": "disable_prefill_cuda_graph",
+      "label": "disable-prefill-cuda-graph",
+      "required": false,
+      "type": "boolean",
+      "category": "kernel",
+      "desc": "Disable the prefill-phase CUDA graph.",
+      "default": false
+    },
+    {
+      "name": "enable_torch_compile",
+      "label": "enable-torch-compile",
+      "required": false,
+      "type": "boolean",
+      "category": "kernel",
+      "desc": "Compile the model with torch.compile. Slower startup, faster steady state.",
+      "default": false
+    },
+    {
+      "name": "enable_hierarchical_cache",
+      "label": "enable-hierarchical-cache",
+      "required": false,
+      "type": "boolean",
+      "category": "cache",
+      "desc": "Enable the hierarchical cache: a host-RAM tier behind the GPU radix cache.",
+      "default": false
+    },
+    {
+      "name": "hicache_ratio",
+      "label": "hicache-ratio",
+      "required": false,
+      "type": "number",
+      "category": "cache",
+      "desc": "Host pool size relative to the device KV pool. Defaults to 2.0 in cache mode."
+    },
+    {
+      "name": "hicache_size",
+      "label": "hicache-size",
+      "required": false,
+      "type": "number",
+      "category": "cache",
+      "desc": "Host KV pool size in gigabytes, PER RANK. Overrides hicache-ratio."
+    },
+    {
+      "name": "hicache_write_policy",
+      "label": "hicache-write-policy",
+      "required": false,
+      "type": "string",
+      "category": "cache",
+      "desc": "When device KV pages are written to the host tier.",
+      "options": [
+        "write_back",
+        "write_through",
+        "write_through_selective"
+      ]
+    },
+    {
+      "name": "hicache_io_backend",
+      "label": "hicache-io-backend",
+      "required": false,
+      "type": "string",
+      "category": "cache",
+      "desc": "Transfer backend for KV pages between CPU and GPU.",
+      "options": [
+        "direct",
+        "kernel",
+        "kernel_ascend"
+      ]
+    },
+    {
+      "name": "hicache_mem_layout",
+      "label": "hicache-mem-layout",
+      "required": false,
+      "type": "string",
+      "category": "cache",
+      "desc": "Memory layout of the host KV pool.",
+      "options": [
+        "layer_first",
+        "page_first",
+        "page_first_direct",
+        "page_first_kv_split",
+        "layer_first_kv_split",
+        "page_head",
+        "page_unified"
+      ]
+    },
+    {
+      "name": "enable_cache_report",
+      "label": "enable-cache-report",
+      "required": false,
+      "type": "boolean",
+      "category": "cache",
+      "desc": "Report cached tokens per request in usage.prompt_tokens_details.",
+      "default": false
+    },
+    {
+      "name": "reasoning_parser",
+      "label": "reasoning-parser",
+      "required": false,
+      "type": "string",
+      "category": "parser",
+      "desc": "Reasoning parser name. It splits thinking text from the final answer."
+    },
+    {
+      "name": "tool_call_parser",
+      "label": "tool-call-parser",
+      "required": false,
+      "type": "string",
+      "category": "parser",
+      "desc": "Tool-call parser name. Required for OpenAI function calling."
+    },
+    {
+      "name": "chat_template",
+      "label": "chat-template",
+      "required": false,
+      "type": "string",
+      "category": "parser",
+      "desc": "Built-in chat template name, or a path to a chat template file."
+    },
+    {
+      "name": "enable_lora",
+      "label": "enable-lora",
+      "required": false,
+      "type": "boolean",
+      "category": "lora",
+      "desc": "Enable LoRA adapter serving.",
+      "default": false
+    },
+    {
+      "name": "max_lora_rank",
+      "label": "max-lora-rank",
+      "required": false,
+      "type": "number",
+      "category": "lora",
+      "desc": "Maximum LoRA rank. It sizes the adapter buffers."
+    },
+    {
+      "name": "lora_paths",
+      "label": "lora-paths",
+      "required": false,
+      "type": "string",
+      "category": "lora",
+      "desc": "Registered LoRA adapters. Superseded by the platform lora_config."
+    },
+    {
+      "name": "max_loras_per_batch",
+      "label": "max-loras-per-batch",
+      "required": false,
+      "type": "number",
+      "category": "lora",
+      "desc": "Maximum adapters in one batch."
+    },
+    {
+      "name": "speculative_algorithm",
+      "label": "speculative-algorithm",
+      "required": false,
+      "type": "string",
+      "category": "speculative",
+      "desc": "Speculative decoding algorithm. Builtins: EAGLE, EAGLE3, NEXTN, STANDALONE, NGRAM, DFLASH, DSPARK, UNO."
+    },
+    {
+      "name": "speculative_draft_model_path",
+      "label": "speculative-draft-model-path",
+      "required": false,
+      "type": "string",
+      "category": "speculative",
+      "desc": "Draft model path or Hugging Face repo id."
+    },
+    {
+      "name": "speculative_num_steps",
+      "label": "speculative-num-steps",
+      "required": false,
+      "type": "number",
+      "category": "speculative",
+      "desc": "Number of draft steps per speculative round."
+    },
+    {
+      "name": "speculative_num_draft_tokens",
+      "label": "speculative-num-draft-tokens",
+      "required": false,
+      "type": "number",
+      "category": "speculative",
+      "desc": "Number of draft tokens verified per round."
+    },
+    {
+      "name": "speculative_eagle_topk",
+      "label": "speculative-eagle-topk",
+      "required": false,
+      "type": "number",
+      "category": "speculative",
+      "desc": "EAGLE tree branching factor."
+    },
+    {
+      "name": "load_format",
+      "label": "load-format",
+      "required": false,
+      "type": "string",
+      "category": "server",
+      "desc": "Weight loader format.",
+      "default": "auto",
+      "options": [
+        "auto",
+        "pt",
+        "safetensors",
+        "npcache",
+        "dummy",
+        "sharded_state",
+        "gguf",
+        "bitsandbytes",
+        "layered",
+        "flashinfer",
+        "fastsafetensors",
+        "private"
+      ]
+    },
+    {
+      "name": "tokenizer_backend",
+      "label": "tokenizer-backend",
+      "required": false,
+      "type": "string",
+      "category": "server",
+      "desc": "Tokenizer implementation. fastokens cuts CPU tokenisation cost.",
+      "options": [
+        "huggingface",
+        "fastokens"
+      ]
+    },
+    {
+      "name": "enable_metrics",
+      "label": "enable-metrics",
+      "required": false,
+      "type": "boolean",
+      "category": "server",
+      "desc": "Expose Prometheus metrics.",
+      "default": true
+    },
+    {
+      "name": "enable_metrics_for_all_schedulers",
+      "label": "enable-metrics-for-all-schedulers",
+      "required": false,
+      "type": "boolean",
+      "category": "server",
+      "desc": "Aggregate metrics across all DP schedulers.",
+      "default": false
+    }
+  ],
+  "inference_arguments": [
+    {
+      "inference_task": "Text Generation",
+      "arguments": [
+        {
+          "name": "temperature",
+          "label": "temperature",
+          "required": false,
+          "default": 0.7,
+          "min": 0,
+          "max": 2,
+          "type": "number",
+          "format": "float",
+          "desc": "What sampling temperature to use, between 0 and 2."
+        },
+        {
+          "name": "top_p",
+          "label": "top_p",
+          "required": false,
+          "default": 0.9,
+          "type": "number",
+          "format": "float",
+          "min": 0.01,
+          "max": 1,
+          "desc": "Nucleus sampling probability mass."
+        },
+        {
+          "name": "top_k",
+          "label": "top_k",
+          "required": false,
+          "default": -1,
+          "type": "number",
+          "format": "integer",
+          "desc": "Keep only the top-k tokens; -1 disables."
+        },
+        {
+          "name": "max_tokens",
+          "label": "max_tokens",
+          "required": false,
+          "default": 256,
+          "min": 1,
+          "type": "number",
+          "format": "integer",
+          "desc": "The maximum number of tokens to generate in the chat completion."
+        },
+        {
+          "name": "min_tokens",
+          "label": "min_tokens",
+          "required": false,
+          "default": 0,
+          "min": 0,
+          "type": "number",
+          "format": "integer",
+          "desc": "The minimum number of tokens to generate in the chat completion."
+        },
+        {
+          "name": "stop",
+          "label": "stop_sequences",
+          "required": false,
+          "default": [],
+          "type": "list",
+          "desc": "Up to 4 sequences where the API will stop generating further tokens."
+        },
+        {
+          "name": "presence_penalty",
+          "label": "presence_penalty",
+          "required": false,
+          "default": 0.0,
+          "type": "number",
+          "format": "float",
+          "min": -2.0,
+          "max": 2.0,
+          "desc": "Number between -2.0 and 2.0. Positive values penalize new tokens based on whether they appear in the text so far."
+        },
+        {
+          "name": "frequency_penalty",
+          "label": "frequency_penalty",
+          "required": false,
+          "default": 0.0,
+          "type": "number",
+          "format": "float",
+          "min": -2.0,
+          "max": 2.0,
+          "desc": "Number between -2.0 and 2.0. Positive values penalize new tokens based on their existing frequency in the text so far."
+        },
+        {
+          "name": "repetition_penalty",
+          "label": "repetition_penalty",
+          "required": false,
+          "default": 1.0,
+          "type": "number",
+          "format": "float",
+          "desc": "Multiplicative penalty for repeated tokens."
+        },
+        {
+          "name": "seed",
+          "label": "seed",
+          "required": false,
+          "type": "number",
+          "format": "integer",
+          "desc": "Random seed for deterministic sampling."
+        },
+        {
+          "name": "ignore_eos",
+          "label": "ignore_eos",
+          "required": false,
+          "default": false,
+          "type": "boolean",
+          "desc": "Ignore EOS token and continue generating until max_tokens."
+        }
+      ]
+    },
+    {
+      "inference_task": "Image-Text-to-Text",
+      "arguments": [
+        {
+          "name": "temperature",
+          "label": "temperature",
+          "required": false,
+          "default": 0.7,
+          "min": 0,
+          "max": 2,
+          "type": "number",
+          "format": "float",
+          "desc": "What sampling temperature to use, between 0 and 2."
+        },
+        {
+          "name": "top_p",
+          "label": "top_p",
+          "required": false,
+          "default": 0.9,
+          "type": "number",
+          "format": "float",
+          "min": 0.01,
+          "max": 1,
+          "desc": "Nucleus sampling probability mass."
+        },
+        {
+          "name": "top_k",
+          "label": "top_k",
+          "required": false,
+          "default": -1,
+          "type": "number",
+          "format": "integer",
+          "desc": "Keep only the top-k tokens; -1 disables."
+        },
+        {
+          "name": "max_tokens",
+          "label": "max_tokens",
+          "required": false,
+          "default": 256,
+          "min": 1,
+          "type": "number",
+          "format": "integer",
+          "desc": "The maximum number of tokens to generate in the chat completion."
+        },
+        {
+          "name": "stop",
+          "label": "stop_sequences",
+          "required": false,
+          "default": [],
+          "type": "list",
+          "desc": "Up to 4 sequences where the API will stop generating further tokens."
+        }
+      ]
+    }
+  ],
+  "tasks_base_url": [
+    {
+      "inference_task": "Text Generation",
+      "base_url": "/v1"
+    },
+    {
+      "inference_task": "Image-Text-to-Text",
+      "base_url": "/v1"
+    },
+    {
+      "inference_task": "Text Embedding",
+      "base_url": "/v1/embeddings"
+    }
+  ],
+  "lora_config": "--enable-lora --lora-modules {modules_config}",
+  "lora_modules_separator": " ",
+  "supported_auto_scaling_metrics": [
+    "ml_model_concurrent_requests",
+    "num_of_requests_waiting_in_queue"
+  ],
+  "supported_models_architectures": []
+}

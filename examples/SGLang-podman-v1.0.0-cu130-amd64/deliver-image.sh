@@ -122,17 +122,45 @@ PY
 fi
 
 [[ -n "$REG_USER" && -n "$REG_PASS" ]] || die "No registry credential. Either run 'make login' (podman login ${REGISTRY}) or export REG_USER and REG_PASS. No default credential is stored in this repository."
-REG_USER="$REG_USER" REG_PASS="$REG_PASS" python3 - "$REGISTRY" "$REPO" "$TAG" --manifest-read <<'PY'
-import base64,os,ssl,sys,urllib.request
+
+# Preflight: the credential must AUTHENTICATE, which is not the same as the tag
+# already existing. The original check required a 200 manifest readback for
+# ${TAG}, so a FIRST publication could never start: Harbor answers 404 for a tag
+# it does not hold yet, and 404 is the expected state before the very push this
+# script performs. `/v2/` returning 200 proves the credential is accepted (401 =
+# rejected), so probe that and treat 404 on the tag as "not published yet".
+REG_USER="$REG_USER" REG_PASS="$REG_PASS" python3 - "$REGISTRY" "$REPO" "$TAG" <<'PY'
+import base64,os,ssl,sys,urllib.error,urllib.request
 host,repo,tag=sys.argv[1:4]
 auth=base64.b64encode(f"{os.environ['REG_USER']}:{os.environ['REG_PASS']}".encode()).decode()
-try:
- request=urllib.request.Request(f'https://{host}/v2/{repo}/manifests/{tag}',headers={'Accept':'application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json','Authorization':'Basic '+auth})
- with urllib.request.urlopen(request,context=ssl._create_unverified_context(),timeout=90) as r:
-  assert r.status == 200 and r.read(1)
-  print('Registry authentication readback available')
-except Exception as exc:
- raise SystemExit('Registry preflight failed: '+type(exc).__name__) from None
+ctx=ssl._create_unverified_context()
+
+def get(url, headers=None):
+    h={"Authorization":"Basic "+auth}
+    h.update(headers or {})
+    req=urllib.request.Request(url, headers=h)
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=90) as r:
+            return r.status, r.read(1)
+    except urllib.error.HTTPError as e:
+        return e.code, b""
+    except Exception as exc:
+        raise SystemExit("Registry preflight failed: "+type(exc).__name__+" (cannot reach "+host+")") from None
+
+status,_=get(f"https://{host}/v2/")
+if status==401:
+    raise SystemExit("Registry preflight failed: credential REJECTED by "+host+" (401). Run 'make login' or fix REG_USER/REG_PASS.")
+if status!=200:
+    raise SystemExit(f"Registry preflight failed: /v2/ returned {status}")
+
+status,_=get(f"https://{host}/v2/{repo}/manifests/{tag}",
+            {"Accept":"application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json"})
+if status==200:
+    print(f"Registry auth OK; tag {tag} already published (re-delivery)")
+elif status==404:
+    print(f"Registry auth OK; tag {tag} not published yet (first delivery)")
+else:
+    raise SystemExit(f"Registry preflight failed: manifest probe returned {status}")
 PY
 
 STAGING_NS="${STAGING_NS:-pause-push}"
@@ -538,9 +566,9 @@ print("  mediaType     :", d.get("mediaType"))
 print("  layers        : %d  (%.2f GiB compressed)" % (len(layers), total / 2**30))
 '
 
-MANIFEST_DIGEST=$(sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: *//p' \
-    /tmp/verify-headers.txt | tr -d '\r\n')
-say "      manifest digest: ${MANIFEST_DIGEST:-<not returned>}"
+MANIFEST_DIGEST=$(printf '%s' "$REG_MANIFEST" | python3 -c \
+    'import hashlib,sys; b=sys.stdin.buffer.read(); print("sha256:"+hashlib.sha256(b).hexdigest())')
+say "      manifest digest: ${MANIFEST_DIGEST}"
 say "      config digest matches the local build -- image is correctly in Harbor"
 rm -f /tmp/verify-headers.txt
 

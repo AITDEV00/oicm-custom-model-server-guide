@@ -22,7 +22,7 @@ Two names resolve to the same Harbor instance on **10.34.104.99**:
 | Host | Notes |
 |------|-------|
 | `registry.adeoaiengine.ecouncil.ae` | **Use this one.** Every target in `examples/Makefile` uses it, and podman's auth store is keyed to it. |
-| `harbor.adeoaiengine.ecouncil.ae` | Alias, same IP. Used by the `custom-images/Makefile` `login` target. Podman has **no** credential stored under this name, so a push here would prompt or fail. |
+| `harbor.adeoaiengine.ecouncil.ae` | Alias, same IP. Used by the `devops-custom-models/Makefile` `login` target. Podman has **no** credential stored under this name, so a push here would prompt or fail. |
 
 Both answer `/v2/` with `HTTP 401` unauthenticated, so they are the same
 registry, not two. Prefer the `registry.` spelling; it is what the stored
@@ -38,7 +38,7 @@ the first source available, and never print or write it:
 2. The credential podman already holds for the registry — i.e. after
    `podman login` / `make login`. This is the normal case.
 
-`custom-images/Makefile`'s `login` target runs
+`devops-custom-models/Makefile`'s `login` target runs
 `podman login -u custom-images ... harbor.adeoaiengine.ecouncil.ae`. That works,
 but it stores the credential under the **`harbor.`** name while the push targets
 use **`registry.`**. Because the scripts above key on `registry.`, log in with

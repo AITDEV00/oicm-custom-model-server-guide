@@ -188,6 +188,86 @@ verify-sglang-podman-1.0.0-cu130: # Offline check: image version + sglang serve 
 	@echo '--- harness syntax (no GPU path) ---'
 	@podman run --rm --entrypoint bash oicm/sglang:1.0.0-cu130-amd64 -n /app/startup.sh && echo '  ok: bash -n'
 
+# --- ds41h R12 (native C++/CUDA FPR engine, DeepSeek-V4.1-Flash) ------------
+#
+# NOT an SGLang release and NOT stock vLLM: ds41h runs vLLM 0.32.0 only as its
+# HTTP/API layer and replaces the scheduler and executor with native C++/CUDA.
+# There is no upstream image, so this image builds the runtime from source at a
+# pinned commit:
+#     https://github.com/AITDEV00/ds41h  tag R12
+#     commit 9d6c9673ff42b770892dd8f5b29a5611c8bd370e
+# The Dockerfile asserts both the commit and the tag, so building from `main`
+# is impossible.
+#
+# Image size: unlike the SGLang example (mostly one upstream layer), this image
+# carries the venv (~25G), the native tree and the prebuilt CUDA extensions. It
+# is built for 4x H200 NVL and serves with tensor-parallel-size 1 -- the custom
+# PhysExecutor drives all four GPUs from one process.
+DS41H_IMAGE := localhost/oicm/ds41h:r12-cu130-amd64
+DS41H_REPO  := openinnovationai/platform/mlops/mlops-serving/ds41h
+DS41H_TAG   := r12-cu130-amd64
+DS41H_DIR   := ds41h-podman-r12-cu130-amd64
+
+# The build clones and compiles; a cold build is long (venv ~25G, then the
+# native stack). Nothing here needs a GPU: build_native.sh runs CUDA_VISIBLE_
+# DEVICES= and the venv install is CPU-only.
+build-ds41h-r12-cu130: # Build the ds41h R12 OICM serving image (source build at the pinned commit)
+	@podman build --platform=linux/amd64 -t oicm/ds41h:r12-cu130-amd64 -f $(DS41H_DIR)/Dockerfile $(DS41H_DIR)
+	@podman tag oicm/ds41h:r12-cu130-amd64 $(DS41H_IMAGE)
+
+# First publication goes through the MinIO relay, never a direct push. The
+# direct path re-uploads every layer uncompressed with 0% dedupe and this image
+# is much larger than the SGLang one.
+deliver-ds41h-r12-cu130: # Ship the ds41h R12 image to Al Ain Harbor via MinIO relay (idempotent, resumable)
+	@$(DS41H_DIR)/deliver-image.sh $(DS41H_IMAGE) $(DS41H_REPO) $(DS41H_TAG)
+
+# Recovery path only, when the relay is unavailable. Expect hours.
+push-ds41h-r12-cu130: # Direct podman push of ds41h R12 (recovery only; slow, no dedupe)
+	@podman tag $(DS41H_IMAGE) registry.adeoaiengine.ecouncil.ae/$(DS41H_REPO):$(DS41H_TAG)
+	@podman push --tls-verify=false registry.adeoaiengine.ecouncil.ae/$(DS41H_REPO):$(DS41H_TAG)
+
+# Read-only. Compares the registry manifest against the LOCAL image digests and,
+# critically, the registry CONFIG BLOB's rootfs.diff_ids against the local
+# RootFS.Layers. Comparing manifest layer digests (compressed) against local
+# diff_ids (uncompressed) always fails and is NOT what this does.
+verify-ds41h-r12-cu130-harbor: # Read-only Harbor check: manifest + config rootfs.diff_ids vs the local image
+	@$(DS41H_DIR)/verify-harbor.py --insecure-registry \
+		--image $(DS41H_IMAGE) --repo $(DS41H_REPO) --tag $(DS41H_TAG) $(ARGS)
+
+# Offline smoke test: no GPU, no model, no registry. Confirms the pinned commit,
+# the venv versions, the native artifacts, the b2a_r9 directory the shipped
+# native.env names, and that all three harness scripts parse.
+verify-ds41h-r12-cu130: # Offline check: commit pin, venv versions, native artifacts, harness syntax
+	@echo '--- exact immutable Git tree state, commit and tag ---'
+	@podman run --rm -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+		--entrypoint bash oicm/ds41h:r12-cu130-amd64 -c 'test "$$(git -C /srv/ds41h/ds41h rev-parse HEAD)" = 9d6c9673ff42b770892dd8f5b29a5611c8bd370e && test -z "$$(git -C /srv/ds41h/ds41h status --porcelain --untracked-files=no)" && test "$$(cat /srv/ds41h/DS41H_COMMIT)" = 9d6c9673ff42b770892dd8f5b29a5611c8bd370e && test "$$(cat /srv/ds41h/DS41H_TAG)" = R12 && echo "  ok: exact R12 commit and clean tracked tree"'
+	@echo '--- venv versions (vllm 0.32.0 / torch 2.13.0) ---'
+	@podman run --rm --entrypoint /srv/ds41h/venv/bin/python oicm/ds41h:r12-cu130-amd64 -c \
+		"import sys,vllm,torch;print(sys.version.split()[0],vllm.__version__,torch.__version__);assert vllm.__version__=='0.32.0';assert torch.__version__.startswith('2.13.0')"
+	@echo '--- native artifacts ---'
+	@podman run --rm --entrypoint bash oicm/ds41h:r12-cu130-amd64 -c \
+		"test -x /srv/ds41h/ds41h/frontend_cxx/build/frontend_cxx && echo '  ok: frontend_cxx'; \
+		 test -f /srv/ds41h/build/native/xgr/libxgrammar.a && echo '  ok: libxgrammar.a'; \
+		 ls /srv/ds41h/build/native/b2a_r9/fpr_core2b*.so >/dev/null && echo '  ok: fpr_core2b via b2a_r9'; \
+		 test -f /srv/ds41h/ds41h/fpr/build/prebuilt.env && echo '  ok: prebuilt.env'; \
+		 test -f /srv/ds41h/PREBUILT_SOS.txt && echo '  ok: extension inventory'; \
+		 test -f /srv/ds41h/ds41h/frontend_cxx/third_party/install/lib64/libzmq.a && echo '  ok: vendored lib64 mapping'"
+	@echo '--- native core imports in the pinned venv ---'
+	@podman run --rm --entrypoint /srv/ds41h/venv/bin/python oicm/ds41h:r12-cu130-amd64 -c \
+		"import sys;sys.path.insert(0,'/srv/ds41h/build/native/b2a_r9');import fpr_kvtables,fpr_sched_py,fpr_core_py,fpr_core2b;print('  ok: core, scheduler, KV-table extensions')"
+	@echo '--- read-only runtime user and tree ---'
+	@podman run --rm --read-only --tmpfs /tmp --entrypoint python oicm/ds41h:r12-cu130-amd64 -c \
+		"import os;assert os.getuid()==10000;assert open('/srv/ds41h/DS41H_COMMIT').read().strip()=='9d6c9673ff42b770892dd8f5b29a5611c8bd370e';print('  ok: uid 10000 reads the pinned tree with a read-only rootfs')"
+	@echo '--- image contract ---'
+	@test "$$(podman inspect --format '{{.Config.User}}' oicm/ds41h:r12-cu130-amd64)" = 10000
+	@test "$$(podman inspect --format '{{.Config.Entrypoint}}' oicm/ds41h:r12-cu130-amd64)" = '[/app/startup.sh]'
+	@podman inspect oicm/ds41h:r12-cu130-amd64 | grep -q 'ai.ds41h.commit'
+	@echo '  ok: user 10000, entrypoint /app/startup.sh, commit label present'
+	@echo '--- harness syntax (no GPU path) ---'
+	@podman run --rm --entrypoint bash oicm/ds41h:r12-cu130-amd64 -c \
+		"bash -n /app/startup.sh && bash -n /app/runtime.sh && python3 -c 'import ast;ast.parse(open(\"/app/arg_normalizer.py\").read())' && echo '  ok: bash -n + python parse'"
+
+
 # The completed 2026-11-11 artifact did NOT use the old OCI-directory relay.
 # This target is an intentional first-HF-publication entry point: an existing
 # worktree tar is checked by expected raw SHA256 and source image config before

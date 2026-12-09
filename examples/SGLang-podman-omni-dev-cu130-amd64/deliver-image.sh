@@ -265,9 +265,9 @@ print("  mediaType     :", d.get("mediaType"))
 print("  layers        : %d  (%.2f GiB compressed)" % (len(layers), total / 2**30))
 ' | tee /tmp/verify-out.txt
 
-MANIFEST_DIGEST=$(sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: *//p' \
-    /tmp/verify-headers.txt | tr -d '\r\n')
-say "      manifest digest: ${MANIFEST_DIGEST:-<not returned>}"
+MANIFEST_DIGEST=$(printf '%s' "$REG_MANIFEST" | python3 -c \
+    'import hashlib,sys; b=sys.stdin.buffer.read(); print("sha256:"+hashlib.sha256(b).hexdigest())')
+say "      manifest digest: ${MANIFEST_DIGEST}"
 say "      config digest matches the local build -- image is correctly in Harbor"
 
 rm -f /tmp/verify-headers.txt /tmp/verify-out.txt

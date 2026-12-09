@@ -1,0 +1,132 @@
+{
+  "server_arguments": [
+    {
+      "name": "model_path",
+      "label": "model-path",
+      "required": true,
+      "type": "string",
+      "category": "model",
+      "desc": "Path to the DeepSeek-V4.1-Flash-1017 weights directory on the mounted PVC. startup.sh also discovers the checkpoint automatically; set this only to override it."
+    },
+    {
+      "name": "served_model_name",
+      "label": "served-model-name",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "default": "deepseek-v41-flash-h200",
+      "desc": "Model name returned by /v1/models. Must match the name used in requests. Default comes from the image (runtime.sh SERVED_MODEL_NAME)."
+    },
+    {
+      "name": "max_model_len",
+      "label": "max-model-len",
+      "required": false,
+      "type": "number",
+      "category": "model",
+      "default": 524288,
+      "desc": "Context ceiling. Capped at 524288 (512K) to match the B300 recipe. Passed as --max-model-len because serve_fpr.sh hardcodes 655360 inside the image; the deploy script overrides it. Lowering it frees KV pages."
+    },
+    {
+      "name": "tensor_parallel_size",
+      "label": "tensor-parallel-size",
+      "required": false,
+      "type": "number",
+      "category": "parallelism",
+      "default": 1,
+      "desc": "MUST be 1. The native PhysExecutor owns all four GPUs from one process and the kernels target exactly four devices, so runtime.sh rejects any other value."
+    }
+  ],
+  "inference_arguments": [
+    {
+      "inference_task": "Text Generation",
+      "arguments": [
+        {
+          "name": "temperature",
+          "label": "temperature",
+          "required": false,
+          "default": 0.7,
+          "min": 0,
+          "max": 2,
+          "type": "number",
+          "format": "float",
+          "desc": "Sampling temperature, between 0 and 2. DeepSeek recommends 0.7 for chat."
+        },
+        {
+          "name": "top_p",
+          "label": "top_p",
+          "required": false,
+          "default": 0.9,
+          "type": "number",
+          "format": "float",
+          "min": 0.01,
+          "max": 1,
+          "desc": "Nucleus sampling probability mass."
+        },
+        {
+          "name": "max_tokens",
+          "label": "max_tokens",
+          "required": false,
+          "default": 4096,
+          "type": "number",
+          "format": "integer",
+          "min": 1,
+          "desc": "Maximum number of tokens to generate."
+        }
+      ]
+    },
+    {
+      "inference_task": "Image-Text-to-Text",
+      "arguments": [
+        {
+          "name": "temperature",
+          "label": "temperature",
+          "required": false,
+          "default": 0.7,
+          "min": 0,
+          "max": 2,
+          "type": "number",
+          "format": "float",
+          "desc": "Sampling temperature, between 0 and 2. DeepSeek recommends 0.7 for chat."
+        },
+        {
+          "name": "top_p",
+          "label": "top_p",
+          "required": false,
+          "default": 0.9,
+          "type": "number",
+          "format": "float",
+          "min": 0.01,
+          "max": 1,
+          "desc": "Nucleus sampling probability mass."
+        },
+        {
+          "name": "max_tokens",
+          "label": "max_tokens",
+          "required": false,
+          "default": 4096,
+          "type": "number",
+          "format": "integer",
+          "min": 1,
+          "desc": "Maximum number of tokens to generate."
+        }
+      ]
+    }
+  ],
+  "tasks_base_url": [
+    {
+      "inference_task": "Text Generation",
+      "base_url": "/v1"
+    },
+    {
+      "inference_task": "Image-Text-to-Text",
+      "base_url": "/v1"
+    }
+  ],
+  "lora_config": "",
+  "lora_modules_separator": "",
+  "supported_auto_scaling_metrics": [
+    "ml_model_concurrent_requests",
+    "num_of_requests_waiting_in_queue"
+  ],
+  "supported_models_architectures": []
+}

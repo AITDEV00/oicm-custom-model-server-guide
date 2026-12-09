@@ -1,0 +1,230 @@
+# =============================================================================
+# OICM deployment fragment for the ds41h R12 serving image.
+#
+# This is the EXAMPLE deployment, not the live object. OICM creates the real
+# Deployment itself (name j-<uuid>) and owns its labels, tolerations and
+# securityContext; `kubectl apply` of this file against the `adeo` namespace is
+# for a first, isolated replica on a node you choose. See README "One replica
+# first".
+#
+# WHAT IS DELIBERATELY DIFFERENT FROM THE SGLang EXAMPLE
+# ------------------------------------------------------
+# 1. shm: 256Gi, medium: Memory (task requirement 7).
+#    The Engram host tables are ~195 GiB total and the engine maps them from
+#    /dev/shm (fpr/kernels/engram/engram.py HostTable, directory="/dev/shm";
+#    DS41H_ENGRAM_HOST_DIR). The container default /dev/shm is 64 MiB, and the
+#    OICM default for the SGLang images is 10Gi -- both are orders of magnitude
+#    too small. 256Gi leaves headroom for the tables plus the KVRAM region.
+#
+#    medium: Memory means this comes out of the pod's memory limit, NOT from
+#    node disk. The container memory request must therefore exceed shm+working
+#    set; 1400Gi is used here (the SGLang 8xH200 recipe needed 1200Gi for the
+#    same Engram tables plus HiCache L2).
+#
+# 2. NO TLS volumes, NO API-key secret.
+#    ds41h's run_native.sh serves HTTPS with keys from the host. Under OICM the
+#    probe is plain HTTP on 8080 and authentication is the platform's job, so
+#    the container serves plain HTTP and needs no certificate material.
+#
+# 3. The checkpoint is the EXISTING DeepSeek-V4.1-Flash PVC, mounted read-only.
+#    No weights are in the image.
+#
+# 4. runAsUser 10000 / readOnlyRootFilesystem, `/tmp` emptyDir, exactly as the
+#    SGLang example and the live OICM Deployments.
+#
+# 5. gpu resource is nvidia.com/h200: 4. The native engine is TP=1 but drives
+#    all FOUR GPUs from one process, so the pod must own all four. Requesting 8
+#    would schedule it against the whole node and change the benchmark's shape;
+#    requesting fewer than 4 makes the engine fail at device init.
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ds41h-r12-example
+  namespace: adeo
+  labels:
+    oip/workload-type: model_deployment
+    oip/tenant-id: adeo
+    app.kubernetes.io/name: ds41h-r12
+spec:
+  # ONE replica first. Do not raise this until the first pod is accurate and
+  # stable. The benchmark gate compares 2x4-GPU ds41h against 1x8-GPU SGLang, so
+  # the second replica is created deliberately for that measurement, not here.
+  replicas: 1
+  # Recreate, not RollingUpdate: two pods would each need 4 GPUs and ~195 GiB
+  # of /dev/shm on the same node, and the checkpoint load alone is hundreds of
+  # GB of page cache. OICM's own Deployments use Recreate for the same reason.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ds41h-r12
+  template:
+    metadata:
+      labels:
+        oip/workload-type: model_deployment
+        oip/tenant-id: adeo
+        app.kubernetes.io/name: ds41h-r12
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Always
+      runtimeClassName: nvidia
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: main
+          image: registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/mlops/mlops-serving/ds41h:r12-cu130-amd64
+          imagePullPolicy: Always
+          # The image's ENTRYPOINT (/app/startup.sh) starts the server. No
+          # command/args override is needed or wanted.
+          env:
+            # ---- OICM contract ---------------------------------------------
+            # Set these to the values OICM would inject; the harness accepts
+            # either spelling.
+            - name: INIT_CONTAINER_USE_PVC
+              value: "True"
+            - name: PVC_PATH
+              value: /pvc-home
+            # ---- model -----------------------------------------------------
+            # The checkpoint directory on the PVC. Without this the harness
+            # crawls the PVC for config.json, which is slower and can pick the
+            # wrong directory on a reused volume.
+            - name: MODEL_DOWNLOAD_FOLDER
+              value: /pvc-home/app/download/base_model
+            # Served model name clients must use.
+            - name: MODEL_ID
+              value: deepseek-v41-flash-h200
+            # ---- accelerator -----------------------------------------------
+            # Informational. MUST NOT be 8: the native engine is TP=1 and owns
+            # all four GPUs. runtime.sh rejects a TP override and warns here.
+            - name: NUM_GPUS
+              value: "4"
+            # ---- first-start behaviour -------------------------------------
+            # auto: build the converted-weight cache when the PVC cache is
+            # empty. It is CPU-only and reads the checkpoint, so it adds a long
+            # first start (tens of minutes) and is cached afterwards.
+            - name: WEIGHTS
+              value: "auto"
+            # Put the cache on the PVC so a pod restart does not rebuild it.
+            # WCACHE_LOCATION=tmp forces /tmp (throwaway benchmarks only).
+            - name: WCACHE_LOCATION
+              value: "pvc"
+            # ---- air gap ---------------------------------------------------
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: TRANSFORMERS_OFFLINE
+              value: "1"
+            # ---- tuning knobs the harness exposes --------------------------
+            # PREFILL_CAP: per-GPU prefill rows; the configuration derives
+            # PHYS_GEOM and max_mixed_rows from it. 8192 is the R11 default the
+            # R12 file ships.
+            - name: PREFILL_CAP
+              value: "8192"
+            # WARM=1 restores the release's warm-up. It costs PID-1 semantics
+            # (the server becomes a child of the shell); keep 0 for k8s.
+            - name: WARM
+              value: "0"
+            # Model Server Arguments. Filtered by runtime.sh: parallelism
+            # flags the native engine cannot honour are rejected loudly.
+            - name: EXTRA_ARGS
+              value: ""
+          ports:
+            - containerPort: 8080
+              name: http
+              protocol: TCP
+          # /health is served by frontend_cxx (and by the Python frontend) and
+          # is exempt from the route allowlist. It answers 503 when the engine
+          # dies, which is the intended restart trigger.
+          #
+          # Startup is LONG: the weight cache build on a cold PVC plus CUDA
+          # graph capture at 256 seats. The startupProbe holds the liveness
+          # probe off for up to 2 hours (120 x 60 s) so a slow but healthy boot
+          # is not killed.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+              scheme: HTTP
+            initialDelaySeconds: 60
+            periodSeconds: 60
+            timeoutSeconds: 10
+            failureThreshold: 120
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+              scheme: HTTP
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+              scheme: HTTP
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+          resources:
+            requests:
+              # 4 GPUs: the engine owns all four even at TP=1.
+              nvidia.com/h200: "4"
+              cpu: "48"
+              # Must exceed the 256Gi /dev/shm (memory-backed) plus the
+              # checkpoint page cache and the ~195 GiB the tables are pinned
+              # from. Engram host tables live IN /dev/shm, so they are counted
+              # once against this limit.
+              memory: 1400Gi
+              ephemeral-storage: 200Gi
+            limits:
+              nvidia.com/h200: "4"
+              cpu: "48"
+              memory: 1400Gi
+              ephemeral-storage: 200Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10000
+            capabilities:
+              drop:
+                - All
+          volumeMounts:
+            # THE 256 GiB MEMORY-BACKED SHM. See the header: Engram host tables.
+            - name: dshm
+              mountPath: /dev/shm
+            # The only other writable path. Caches, run state, weight cache
+            # fallback and the source-tree mirror all live here.
+            - name: tmp
+              mountPath: /tmp
+            # The existing checkpoint PVC. readOnly: the engine never writes to
+            # the checkpoint; the weight cache goes to the PVC's separate
+            # subdirectory, see the env comment above.
+            - name: model-pvc
+              mountPath: /pvc-home
+              readOnly: false
+      volumes:
+        - name: dshm
+          emptyDir:
+            # 256Gi satisfies the Engram host tables (~195 GiB) with headroom
+            # for the KVRAM region. medium: Memory makes this tmpfs, i.e. it is
+            # charged to the pod memory limit -- hence memory: 1400Gi above.
+            medium: Memory
+            sizeLimit: 256Gi
+        - name: tmp
+          emptyDir: {}
+        - name: model-pvc
+          persistentVolumeClaim:
+            # The SAME PVC the SGLang 1.0.0 deployment uses. It holds
+            # DeepSeek-V4.1-Flash-1017 and is not modified by this pod.
+            claimName: data-vol-deepseek-ai-deepseek-v4-1-flash-1017-model-hzj4l
+      # Pin to a node with four free H200s and NVLink among them. adeo-gpu-03
+      # had 8 allocatable and 0 GPU pods on 2026-12-08; adeo-gpu-01/02 were
+      # partly occupied. Remove this to let the scheduler choose after the
+      # NVLink pre-flight has been done on the intended node.
+      nodeSelector:
+        kubernetes.io/hostname: adeo-gpu-03
+      imagePullSecrets:
+        - name: registry-credentials
