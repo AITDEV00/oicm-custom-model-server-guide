@@ -102,6 +102,8 @@ if [ "${ENG_PM_FUSED:-1}" = 1 ]; then
   fused_so=(
     "$NR/fpr/kernels/moe_prefill/build/mpf_pm_fused/mpf_pm_fused.so"
     "$NR/fpr/kernels/moe_prefill/build/mpf_pm_swiglu/mpf_pm_swiglu.so"
+    "$NR/fpr/kernels/agrs/build/agrs_pm_rs/agrs_pm_rs.so"
+    "$NR/fpr/kernels/agrs/build/agrs_pm_rs_ws/agrs_pm_rs_ws.so"
   )
   for so in "${fused_so[@]}"; do
     [ -s "$so" ] || fatal "ENG_PM_FUSED=1 but fused MoE extension is missing: $so (rebuild the image with prebuild-fused.sh, or set ENG_PM_FUSED=0)"
