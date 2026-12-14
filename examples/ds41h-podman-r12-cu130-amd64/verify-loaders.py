@@ -85,8 +85,25 @@ def ok(message: str) -> None:
 # ---------------------------------------------------------------------------
 def required_engine_loaders() -> list[tuple[str, str]]:
     """(key, description) for every engine loader the R12 switch set reaches."""
+    # The MoE switches live in TWO places and both are real: NATIVE_SW
+    # (native.env) is exported by runtime.sh, and the FPR_CONFIG file's
+    # FPR_FLAGS is exported by serve_fpr.sh with the caller's own exports
+    # winning. Reading only NATIVE_SW hid ENG_AGRS_WS=2 and ENG_PM_FUSED, which
+    # are exactly the switches that choose the MoE extensions this check exists
+    # to prove. Merge them the way serve_fpr.sh resolves them: an already
+    # exported name keeps its value, otherwise the config file's entry applies.
     sw = dict(kv.split("=", 1) for kv in os.environ.get("NATIVE_SW", "").split()
               if "=" in kv)
+    cfg = os.environ.get("FPR_CONFIG", "")
+    if cfg and Path(cfg).is_file():
+        text = Path(cfg).read_text()
+        for line in text.splitlines():
+            if not line.startswith("FPR_FLAGS="):
+                continue
+            flags = line.split("=", 1)[1].strip().strip('"')
+            for kv in flags.split():
+                if "=" in kv:
+                    sw.setdefault(*kv.split("=", 1))
     pieces = frozenset(x for x in sw.get("ENG_MIXED_CXX_PIECES", "").split(",") if x)
 
     req: list[tuple[str, str]] = []
@@ -101,6 +118,15 @@ def required_engine_loaders() -> list[tuple[str, str]]:
         req.append(("pmf", "Engine.pmf (ENG_PM_FUSED default 1)"))
     else:
         req.append(("production_moe", "Engine._preload_moe -> prod_moe().ext (ENG_PM_FUSED=0)"))
+    # ENG_AGRS_WS picks the workspace implementation of the SAME production-MoE
+    # layer, and it is in the served FPR_FLAGS (=2). Mode 2 is the C ABI table
+    # the mixed-C++ MoE piece looks up, so it is a serving input in its own
+    # right: requiring only the Python fused pair left it unverified.
+    aws = os.environ.get("ENG_AGRS_WS") or sw.get("ENG_AGRS_WS", "0")
+    if aws == "1":
+        req.append(("agrs_pmws", "agrs_pmws.ext (ENG_AGRS_WS=1)"))
+    elif aws == "2":
+        req.append(("agrs_pmws_c", "agrs_pmws_cabi.ext (ENG_AGRS_WS=2 C ABI table)"))
     if "moe" in pieces:
         req.append(("moe_v4c", "v4_cabi.load (moe in ENG_MIXED_CXX_PIECES)"))
     if sw.get("ENG_MIXED_HEAD_PRECAPTURE") == "1":
@@ -247,6 +273,28 @@ def engine_pass(required: list[tuple[str, str]]) -> None:
                 import prod_moe_ext
                 ext = prod_moe_ext.ext()
                 _record(key, description, [ext.__file__])
+            elif key == "agrs_pmws":
+                sys.path.insert(0, str(phys / "kernels/agrs"))
+                import agrs_pmws
+                _record(key, description, [agrs_pmws.ext().__file__])
+            elif key == "agrs_pmws_c":
+                # ENG_AGRS_WS=2: the C ABI the mixed-C++ MoE piece calls. Its
+                # table symbol is the contract, so assert it here rather than
+                # trusting the file's presence.
+                sys.path.insert(0, str(phys / "kernels/agrs"))
+                import agrs_pmws_cabi
+                lib = Path(agrs_pmws_cabi.lib_path()).resolve()
+                _record(key, description, [str(lib)])
+                raw = lib.read_bytes()
+                if b"fpr_agrs_pmws_table" not in raw:
+                    fail(f"{lib} has no fpr_agrs_pmws_table symbol")
+                st = phys / "kernels/agrs/build/pmc_src/agrs_pmws_md5.h"
+                if not st.is_file():
+                    fail("agrs_pmws_c source stamp agrs_pmws_md5.h is missing")
+                stamp = st.read_text().split('"')[1]
+                if stamp.encode() not in raw:
+                    fail(f"{lib} does not carry source stamp {stamp} (stale binary)")
+                ok(f"agrs_pmws_c table + source stamp {stamp} verified")
             elif key == "moe_v4c":
                 import v4_cabi
                 api, route = v4_cabi.load()

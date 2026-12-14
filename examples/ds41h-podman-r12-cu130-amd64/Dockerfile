@@ -312,10 +312,19 @@ RUN set -eux; \
     test -x "$DS41H_REPO/frontend_cxx/build/frontend_cxx"; \
     test -f "$DS41H_REPO/fpr/build/prebuilt.env"; \
     test -f /srv/ds41h/PREBUILT_SOS.txt; \
-    test -s "$DS41H_REPO/fpr/kernels/moe_prefill/build/mpf_pm_fused/mpf_pm_fused.so"; \
-    test -s "$DS41H_REPO/fpr/kernels/agrs/build/agrs_pm_rs/agrs_pm_rs.so"; \
-    test -s "$DS41H_REPO/fpr/kernels/agrs/build/agrs_pm_rs_ws/agrs_pm_rs_ws.so"; \
-    echo "native artifacts: OK (including fused MoE)"
+    R="$DS41H_REPO/fpr"; \
+    test -s "$R/kernels/moe_prefill/build/mpf_pm_fused/mpf_pm_fused.so"; \
+    test -s "$R/kernels/moe_prefill/build/mpf_pm_swiglu/mpf_pm_swiglu.so"; \
+    test -s "$R/kernels/agrs/build/agrs_pm_rs/agrs_pm_rs.so"; \
+    test -s "$R/kernels/agrs/build/agrs_pm_rs_ws/agrs_pm_rs_ws.so"; \
+    test -s "$R/kernels/agrs/build/agrs_pmws_c/agrs_pmws_c.so"; \
+    test -s "$R/engine/build/eng_ds41h_moe/eng_ds41h_moe.so"; \
+    grep -aq 'fpr_agrs_pmws_table' "$R/kernels/agrs/build/agrs_pmws_c/agrs_pmws_c.so"; \
+    test -s "$R/kernels/agrs/build/pmc_src/agrs_pmws_md5.h"; \
+    STAMP="$(sed -n 's/.*AGRS_PMWS_SRC_MD5 "\([0-9a-f]*\)".*/\1/p' "$R/kernels/agrs/build/pmc_src/agrs_pmws_md5.h" | head -1)"; \
+    test -n "$STAMP"; \
+    grep -aq "$STAMP" "$R/kernels/agrs/build/agrs_pmws_c/agrs_pmws_c.so"; \
+    echo "native artifacts: OK (six MoE extensions, agrs_pmws_c table + stamp $STAMP)"
 
 # ---------------------------------------------------------------------------
 # 8b. TRIM what the NATIVE layer leaves behind.

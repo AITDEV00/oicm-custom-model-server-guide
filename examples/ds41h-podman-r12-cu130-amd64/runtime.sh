@@ -94,21 +94,57 @@ export NATIVE_SEATS
 # ---------------------------------------------------------------------------
 for kv in ${NATIVE_SW:-}; do export "$kv"; done
 
-# R12's default PM_FUSED=1 uses two prebuilt torch extensions. If the image was
-# built without them, the engine would JIT them on the first mixed step, on the
-# serving thread, with FPR_WARM=0: the fused-mode stall. Fail at startup with a
-# precise message instead of letting a live request sit in NVCC.
-if [ "${ENG_PM_FUSED:-1}" = 1 ]; then
-  fused_so=(
-    "$NR/fpr/kernels/moe_prefill/build/mpf_pm_fused/mpf_pm_fused.so"
-    "$NR/fpr/kernels/moe_prefill/build/mpf_pm_swiglu/mpf_pm_swiglu.so"
-    "$NR/fpr/kernels/agrs/build/agrs_pm_rs/agrs_pm_rs.so"
-    "$NR/fpr/kernels/agrs/build/agrs_pm_rs_ws/agrs_pm_rs_ws.so"
-  )
-  for so in "${fused_so[@]}"; do
-    [ -s "$so" ] || fatal "ENG_PM_FUSED=1 but fused MoE extension is missing: $so (rebuild the image with prebuild-fused.sh, or set ENG_PM_FUSED=0)"
-  done
+# R12's MoE extensions are prebuilt, never JIT. Which ones are required depends
+# on the switches this process will actually serve -- not on a fixed list. The
+# resolved values come from the same place serve_fpr.sh takes them: a variable
+# this script exported wins, otherwise FPR_FLAGS from $FPR_CONFIG, otherwise the
+# engine default. Getting this wrong is how a missing .so turns into a live
+# request sitting in NVCC, so the gate below keys off the resolved set:
+#
+#   ENG_PM_FUSED=1 (default)  mpf_pm_fused, mpf_pm_swiglu, agrs_pm_rs
+#   ENG_PM_FUSED=0            eng_ds41h_moe (production ds41h.moe kernels)
+#   ENG_AGRS_WS=1             agrs_pm_rs_ws
+#   ENG_AGRS_WS=2             agrs_pmws_c (C ABI table fpr_agrs_pmws_table)
+#
+# fpr/config/h200_r11_dynk.env sets ENG_AGRS_WS=2, ENG_MOE_CXX_FUSED=1 and
+# ENG_AGRS_RSF=1, so agrs_pmws_c is required by the shipped configuration.
+_eff() {   # _eff NAME DEFAULT  (caller export wins, else the config's FPR_FLAGS)
+  local v
+  eval "v=\${$1:-}"
+  if [ -z "$v" ]; then
+    eval "v=\${FPR_FLAGS_$1:-}"
+  fi
+  echo "${v:-$2}"
+}
+for kv in $(sed -n 's/^FPR_FLAGS="\(.*\)"$/\1/p' "$FPR_CONFIG" 2>/dev/null); do
+  case "$kv" in
+    *=*) eval "FPR_FLAGS_${kv%%=*}=\${kv#*=}" ;;
+  esac
+done
+PMF=$(_eff ENG_PM_FUSED 1)
+AWS=$(_eff ENG_AGRS_WS 0)
+
+need=()
+cabi=""
+case "$PMF" in
+  1) need+=(
+       "$NR/fpr/kernels/moe_prefill/build/mpf_pm_fused/mpf_pm_fused.so"
+       "$NR/fpr/kernels/moe_prefill/build/mpf_pm_swiglu/mpf_pm_swiglu.so"
+       "$NR/fpr/kernels/agrs/build/agrs_pm_rs/agrs_pm_rs.so") ;;
+  *) need+=("$NR/fpr/engine/build/eng_ds41h_moe/eng_ds41h_moe.so") ;;
+esac
+case "$AWS" in
+  1) need+=("$NR/fpr/kernels/agrs/build/agrs_pm_rs_ws/agrs_pm_rs_ws.so") ;;
+  2) cabi="$NR/fpr/kernels/agrs/build/agrs_pmws_c/agrs_pmws_c.so"; need+=("$cabi") ;;
+esac
+for so in "${need[@]}"; do
+  [ -s "$so" ] || fatal "prebuilt MoE extension is missing: $so (ENG_PM_FUSED=$PMF ENG_AGRS_WS=$AWS; rebuild with prebuild-fused.sh, or change the switches)"
+done
+if [ -n "$cabi" ]; then
+  grep -aq 'fpr_agrs_pmws_table' "$cabi" || \
+    fatal "ENG_AGRS_WS=2 but $(basename "$cabi") has no fpr_agrs_pmws_table symbol"
 fi
+say "prebuilt MoE extensions present (ENG_PM_FUSED=$PMF ENG_AGRS_WS=$AWS): ${#need[@]} checked"
 
 SEATS=${NATIVE_SEATS:-256}
 export ENGINE=fpr ASYNC=1 FPR_SEATS="$SEATS" MAX_SEQS="$SEATS"
