@@ -80,7 +80,7 @@ sources it was built from.
 winning) and reports presence, size, SHA-256, `sm_90a` code and the C ABI
 contract.
 
-Against the unpatched `r12-cu130` image with the production setting:
+Against the **unpatched** `r12-cu130` image with the production setting:
 
 ```
 $ podman run --user 0:0 -e ENG_PM_FUSED=0 ... verify-artifacts.py
@@ -97,6 +97,49 @@ the four that include mode 2:
 
 ```
 default -> ['agrs_pm_rs', 'agrs_pmws_c', 'mpf_pm_fused', 'mpf_pm_swiglu']
+```
+
+### The R12.1 image
+
+Full build `podman build --build-arg DS41H_COMMIT=50111f1 --build-arg DS41H_TAG=R12.1`,
+rc=0, image `localhost/oicm/ds41h:r12.1-cu130-amd64`
+(`1d6caa36329d88601abcde7c1c6c5b1e165ef20c0112bf75cb230310e4429f1e`).
+
+Build-stage results:
+
+```
+prebuild_ext: 32 / 32 built in 1204 s            (incl. moe_x2  43.6 s  ok)
+prebuild_native: 36 / 42 in 2309 s; failed
+                 ['mixed_head', 'c1d', 'c1d_base', 'mixed_cxx_head2',
+                  'kernel_capture', 'triton_replay']
+native artifacts: OK (six MoE extensions, agrs_pmws_c table + stamp 06cec23af6dd4a67581aad47ac6c01f6)
+```
+
+`agrs_pmws` and `agrs_pmws_c` are **not** in that failure list, so removing them
+from the allowlist was safe: they build, they were listed defensively. The six
+that remain fail here for reasons that do not involve `moe_route.cu`.
+
+Post-build, as the runtime uid, inside the finished image:
+
+```
+$ docker run --user 10000:0 … verify-artifacts.py            # upstream switches
+ARTIFACTS_OK 4 required by ENG_PM_FUSED=1 ENG_AGRS_WS=2
+  agrs_pm_rs     3889568 B  sha256 e8d5fd1a274aad59…  sm_90,sm_90a
+  agrs_pmws_c    4223264 B  sha256 53de8d2091499b82…  sm_90,sm_90a
+  mpf_pm_fused   3876936 B  sha256 90bce9051ce239e0…  sm_90,sm_90a
+  mpf_pm_swiglu   255592 B  sha256 c6bb148f3b2b5311…  sm_90,sm_90a
+
+$ docker run --user 10000:0 -e ENG_PM_FUSED=0 … verify-artifacts.py  # production
+ARTIFACTS_OK 2 required by ENG_PM_FUSED=0 ENG_AGRS_WS=2
+  agrs_pmws_c    4223264 B  sha256 53de8d2091499b82…  sm_90,sm_90a
+  eng_ds41h_moe  3660624 B  sha256 8563f8bbc70e79c2…  sm_90,sm_90a
+```
+
+All six are present and readable by uid 10000:
+
+```
+3876936  mpf_pm_fused.so     3889568  agrs_pm_rs.so     4223264  agrs_pmws_c.so
+ 255592  mpf_pm_swiglu.so    3950968  agrs_pm_rs_ws.so  3660624  eng_ds41h_moe.so
 ```
 
 ## 5. What this does and does not establish

@@ -1,0 +1,44 @@
+{
+  "image": "localhost/oicm/ds41h:r12.1-cu130-amd64",
+  "image_id": "1d6caa36329d88601abcde7c1c6c5b1e165ef20c0112bf75cb230310e4429f1e",
+  "engine_commit": "50111f1ca456a4e680b92376d81b56ed9e00c6f5",
+  "engine_tag": "R12.1",
+  "upstream_base": "9d6c9673ff42b770892dd8f5b29a5611c8bd370e",
+  "moe_route_sha256": "edb7fe2ead84e5c04f456fed2b7f7bf5b085d2dedaec850a91045e7e10b24384",
+  "switches": {
+    "ENG_PM_FUSED": "1 (upstream default) / 0 (deployment)",
+    "ENG_AGRS_WS": "2",
+    "ENG_AGRS_RSF": "1"
+  },
+  "artifacts": {
+    "mpf_pm_fused": {
+      "path": "fpr/kernels/moe_prefill/build/mpf_pm_fused/mpf_pm_fused.so",
+      "sha256": "90bce9051ce239e03ac3b8a53a837aa019a4058c9d39ded3c56e22b016e12697"
+    },
+    "mpf_pm_swiglu": {
+      "path": "fpr/kernels/moe_prefill/build/mpf_pm_swiglu/mpf_pm_swiglu.so",
+      "sha256": "c6bb148f3b2b5311db872f4e2a4afb442b8a2ca0074ecffed49641d6da1a9cce"
+    },
+    "agrs_pm_rs": {
+      "path": "fpr/kernels/agrs/build/agrs_pm_rs/agrs_pm_rs.so",
+      "sha256": "e8d5fd1a274aad59cdf565ceb07a60535e14a106ca2cf1947a27d4d639156230"
+    },
+    "agrs_pm_rs_ws": {
+      "path": "fpr/kernels/agrs/build/agrs_pm_rs_ws/agrs_pm_rs_ws.so",
+      "sha256": "35c7d2e14bb387aae22ddb028aa93494d766179435b6cac03120055cc9415a8e"
+    },
+    "agrs_pmws_c": {
+      "path": "fpr/kernels/agrs/build/agrs_pmws_c/agrs_pmws_c.so",
+      "sha256": "53de8d2091499b8286f53ad4bf6b342f8172a699dcfca4095c48d34b78f520b4"
+    },
+    "eng_ds41h_moe": {
+      "path": "fpr/engine/build/eng_ds41h_moe/eng_ds41h_moe.so",
+      "sha256": "8563f8bbc70e79c2a3f00c844ee8d1ec47556fec2ffb927c8ba67fc3f3dfbc8c"
+    }
+  },
+  "cuda_arch": "sm_90a",
+  "torch": "2.13.0+cu130",
+  "vllm": "0.32.0",
+  "cuda": "13.0.3",
+  "python": "3.12.15"
+}
