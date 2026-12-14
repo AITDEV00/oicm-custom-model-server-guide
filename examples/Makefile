@@ -219,11 +219,10 @@ build-ds41h-r12-cu130: # Build the ds41h R12 OICM serving image (source build at
 # PATCH_CONTEXT is optional. Put importable new Python modules in patch-site/.
 DS41H_BASE := localhost/oicm/ds41h:r12-rofix-inputs-20261209-cu130-amd64
 DS41H_PATCH_TAG := r12-next-cu130-amd64
-build-ds41h-r12-overlay: # Fast harness/Python overlay, no venv/native rebuild. See BUILD-STATUS.md
+build-ds41h-r12-overlay: # Build a tested overlay; BASE pins the preserved base
 	@podman build --platform=linux/amd64 \
 		--build-arg BASE=$(DS41H_BASE) --build-context patches=$(DS41H_DIR)/patches \
-		-t $(DS41H_IMAGE) -f $(DS41H_DIR)/Dockerfile.overlay $(DS41H_DIR)
-	@podman tag $(DS41H_IMAGE) localhost/oicm/ds41h:$(DS41H_PATCH_TAG)
+		-t localhost/oicm/ds41h:$(DS41H_PATCH_TAG) -f $(DS41H_DIR)/Dockerfile.overlay $(DS41H_DIR)
 
 push-ds41h-r12-overlay: # Direct corporate-network push of a NEW overlay tag. Digest is printed
 	@podman push --tls-verify=false --digestfile /tmp/ds41h-overlay-manifest-digest.txt \
