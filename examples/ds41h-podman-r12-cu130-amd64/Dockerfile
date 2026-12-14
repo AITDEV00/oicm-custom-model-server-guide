@@ -274,6 +274,11 @@ ARG FORCE_XGR=0
 # ---------------------------------------------------------------------------
 COPY --chmod=0755 build-native.sh /usr/local/bin/build-native.sh
 
+# R7 upstream removed moe_route.cu without removing the two live loaders that
+# consume it. Restore the exact upstream shim returned by e251a4f (pure-cxx)
+# BEFORE compiling; pure-cxx's new engine is NOT selected.
+COPY --chmod=0644 patches/moe-source/moe_route.cu $DS41H_REPO/ds41h/kernels/moe_route.cu
+
 RUN --mount=type=cache,target=/tree,sharing=locked \
     --mount=type=cache,target=/native-tree,sharing=locked \
     --mount=type=cache,target=/cache,sharing=locked \

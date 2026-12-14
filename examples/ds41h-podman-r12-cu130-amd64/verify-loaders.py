@@ -93,20 +93,14 @@ def required_engine_loaders() -> list[tuple[str, str]]:
     if sw.get("ENG_MOE_X2") == "1":
         req.append(("moe_x2", "Engine.moe_x2 (ENG_MOE_X2=1)"))
     req.append(("moe_v4", "Engine.moe_v4 (cfg.moe_v4 in h200_r11_dynk.env)"))
+    # Both PRELOADING alternatives JIT the SAME two files, moe_route.cu and
+    # moe_prefill.cu. Never treat a missing file as expected here: skipping
+    # this requirement left the original image passing while the live engine
+    # repeatedly failed on exactly this extension load.
     if sw.get("ENG_PM_FUSED", "1") == "1":
-        # pm_fused builds from moe_route.cu + moe_prefill.cu, synced from the
-        # production ds41h/kernels. R12 SHIPS NO moe_route.cu (git ls-tree of
-        # the pin lists 8 kernel files, none of them moe_route.cu), so
-        # mpf_pm_fused is on the image build's KNOWN_UNBUILDABLE list and the
-        # build log records the same FileNotFoundError this check would raise.
-        # Required here only when the source actually exists -- otherwise the
-        # check would demand an artifact the release itself cannot produce.
-        deploy = Path(os.environ.get("DS41H_DEPLOY", "")) / "ds41h"
-        if (deploy / "kernels" / "moe_route.cu").is_file():
-            req.append(("pmf", "Engine.pmf (ENG_PM_FUSED default 1, moe_route.cu present)"))
-        else:
-            note(f"pmf not loadable on this pin: {deploy}/kernels/moe_route.cu "
-                 "is absent (documented KNOWN_UNBUILDABLE, same as the image build)")
+        req.append(("pmf", "Engine.pmf (ENG_PM_FUSED default 1)"))
+    else:
+        req.append(("production_moe", "Engine._preload_moe -> prod_moe().ext (ENG_PM_FUSED=0)"))
     if "moe" in pieces:
         req.append(("moe_v4c", "v4_cabi.load (moe in ENG_MIXED_CXX_PIECES)"))
     if sw.get("ENG_MIXED_HEAD_PRECAPTURE") == "1":
@@ -197,6 +191,11 @@ def engine_pass(required: list[tuple[str, str]]) -> None:
     for extra in (phys, phys / "kernels", phys / "kernels/moe_stream",
                   phys / "kernels/moe_v4", phys / "engine/mixed_cxx"):
         sys.path.insert(0, str(extra))
+    # Serve the same production MoE variant as runtime.sh. This must be set
+    # before any torch import causes ds41h.moe to cache its module variant.
+    os.environ.setdefault("DS41H", "1")
+    os.environ.setdefault("DS41H_MOE_DEC", "1")
+    os.environ.setdefault("DS41H_MOE_DEC_CFG", "0x55")
 
     loaded: dict[str, str] = {}
     tree = str(Path(os.environ["DS41H_RUNTIME_TREE"]))
@@ -243,6 +242,11 @@ def engine_pass(required: list[tuple[str, str]]) -> None:
                 path = getattr(getattr(obj, "e", obj), "__file__", None) \
                     or str(getattr(obj, "__file__", obj))
                 _record(key, description, [path])
+            elif key == "production_moe":
+                sys.path.insert(0, str(phys / "engine"))
+                import prod_moe_ext
+                ext = prod_moe_ext.ext()
+                _record(key, description, [ext.__file__])
             elif key == "moe_v4c":
                 import v4_cabi
                 api, route = v4_cabi.load()

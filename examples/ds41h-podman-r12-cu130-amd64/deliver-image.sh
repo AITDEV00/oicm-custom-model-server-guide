@@ -74,6 +74,12 @@ TAG="${3:?usage: $0 <local-image-ref> <registry-repo-path> <tag>}"
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
+# Explicit dry-run: only transfer/import preparation, no registry push/ledger.
+# Normal publication assertions stay protected by the script's errexit setting.
+PREPARE_ONLY="${PREPARE_ONLY:-0}"
+[[ "$PREPARE_ONLY" == "0" || "$PREPARE_ONLY" == "1" ]] || \
+    die "PREPARE_ONLY must be 0 or 1"
+
 # --- knobs -------------------------------------------------------------------
 KUBECONFIG_FILE="${KUBECONFIG_FILE:-$HOME/.kube/oicm-alain.conf}"
 export KUBECONFIG="$KUBECONFIG_FILE"
@@ -282,34 +288,53 @@ if [[ "$FRESH" == "1" ]]; then
 else
     MIRROR_FLAGS=()
 fi
-# Without --overwrite, mc still compares mtime and prints one `mm-source-mtime`
-# ERROR line per object whose local copy looks newer. That is EXPECTED and
-# harmless here (blobs are content-addressed, so an existing object with the
-# right digest already has the right bytes). Filter those lines so they do not
-# look like a failure; anything else on stderr still comes through.
-# A temp file is used instead of `2> >(grep ...)`: process substitution leaves an
-# async child behind, and a later heredoc/stdin redirect in the same script can
-# then attach to the wrong stream (this actually broke step 6 once).
+# Every remote mirror error is fatal. Never turn a short network transfer into
+# a plausible-looking delivery ledger; the node additionally checks every SHA.
+# A temp file is used instead of process substitution so that stdin remains
+# the URL map and cannot be redirected by a background error pipe.
+MIRROR_ERR="$(mktemp /tmp/${NAME}.mirror.XXXXXX.log)"
+trap 'rm -f "$MIRROR_ERR"' EXIT
 MC_UPLOAD_MULTIPART_THREADS="$MC_THREADS" \
     mc --insecure mirror --quiet "${MIRROR_FLAGS[@]}" \
         "$OCIDIR" "${MC_ALIAS}/${MC_BUCKET}/${REMOTE_PREFIX}" \
-        2> /tmp/mc-mirror.err || true
-grep -v 'mm-source-mtime' /tmp/mc-mirror.err >&2 || true
-rm -f /tmp/mc-mirror.err
+        2> "$MIRROR_ERR"
+rm -f "$MIRROR_ERR"
 UPLOAD_SECS=$(( $(date +%s) - UPLOAD_START ))
 say "      mirrored in ${UPLOAD_SECS}s"
 
-REMOTE_BYTES=$(mc --insecure stat --json "${MC_ALIAS}/${MC_BUCKET}/${REMOTE_PREFIX}/index.json" \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["size"])')
-LOCAL_BYTES=$(stat -c %s "$OCIDIR/index.json")
-[[ "$REMOTE_BYTES" == "$LOCAL_BYTES" ]] \
-    || die "index.json size mismatch (local=$LOCAL_BYTES remote=$REMOTE_BYTES)"
-say "      index.json verified in S3 ($LOCAL_BYTES bytes)"
+# A missing object is a failed transfer, not a URL-generation opportunity.
+# Check the ENTIRE immutable manifest DAG before spending on node fetches.
+S3PREFIX="${MC_ALIAS}/${MC_BUCKET}/${REMOTE_PREFIX}"
+MC_REMOTE_PREFIX="$S3PREFIX" python3 - "$OCIDIR" <<'PY'
+import json, os, subprocess, sys
+root = sys.argv[1]
+index = json.load(open(os.path.join(root, "index.json")))
+assert len(index["manifests"]) == 1
+ref = index["manifests"][0]
+manifest_rel = "blobs/sha256/" + ref["digest"].split(":", 1)[1]
+manifest = json.load(open(os.path.join(root, manifest_rel)))
+objects = ["index.json", "oci-layout", manifest_rel]
+objects += ["blobs/sha256/" + d["digest"].split(":", 1)[1]
+            for d in [manifest["config"], *manifest["layers"]]]
+for rel in objects:
+    result = subprocess.run(["mc", "--insecure", "stat", "--json",
+                            os.environ["MC_REMOTE_PREFIX"] + "/" + rel],
+                           capture_output=True, text=True)
+    if result.returncode:
+        raise SystemExit("MinIO object missing after mirror: " + rel)
+    remote_size = json.loads(result.stdout).get("size")
+    local_size = os.stat(os.path.join(root, rel)).st_size
+    if remote_size != local_size:
+        raise SystemExit("MinIO size mismatch: " + rel)
+print("MinIO preflight: full manifest DAG present, %d object sizes match" % len(objects))
+PY
 
 # --- 4. build the fetch list ------------------------------------------------
 # Only objects the node is missing get a presigned URL. On a re-delivery that is
 # the index, the two tiny bookkeeping files and (usually) one 4 KB layer.
 say "4/8  presign the objects the node needs"
+# The parent may retain a delivered.txt recovery file, but the subprocess
+# environment receives only ordinary paths, not private permission arguments.
 S3PREFIX="${MC_ALIAS}/${MC_BUCKET}/${REMOTE_PREFIX}"
 python3 - "$OCIDIR" "$S3PREFIX" /tmp/delivered.txt > "$URLMAP" <<'PY'
 import json, os, subprocess, sys
@@ -354,14 +379,12 @@ for rel in need:
         if line.startswith("Share: "):
             url = line[len("Share: "):].strip()
     action = "skip" if (digest and digest in have) else "fetch"
-    print("%s\t%s\t%s" % (rel, action, url))
+    print("%s\t%s\t%d\t%s" % (rel, action, os.stat(os.path.join(ocidir, rel)).st_size, url))
 PY
 
 TO_FETCH=$(awk -F'\t' '$2=="fetch"' "$URLMAP" | wc -l)
 TO_SKIP=$(awk -F'\t' '$2=="skip"' "$URLMAP" | wc -l)
-FETCH_BYTES=$(awk -F'\t' '$2=="fetch"{print $1}' "$URLMAP" | while read -r rel; do
-    stat -c %s "$OCIDIR/$rel" 2>/dev/null || echo 0
-done | awk '{s+=$1} END {printf "%d", s+0}')
+FETCH_BYTES=$(awk -F'\t' '$2=="fetch"{s+=$3} END {printf "%d", s+0}' "$URLMAP")
 awk -F'\t' '$2=="missing"{print "      MISSING locally: "$1}' "$URLMAP"
 say "      $TO_FETCH object(s) to send ($(kb "$FETCH_BYTES")), $TO_SKIP already on the node"
 
@@ -389,13 +412,24 @@ say "6/8  fetch into the node (in-cluster, ~117 MB/s)"
 # to build the stream, and the nettest image ships no tar (it also ships no
 # python3). stdin redirection needs nothing beyond `cat`, which it does have.
 kubectl exec -i -n "$STAGING_NS" "$STAGING_POD" -- bash -c 'cat > /host/tmp/urls.txt' < "$URLMAP"
+trap 'rm -f "$MIRROR_ERR" "$URLMAP"' EXIT
 kubectl exec -n "$STAGING_NS" "$STAGING_POD" -- bash -c "
 set -euo pipefail
 D=/host/tmp/${NAME}.oci
 mkdir -p \"\$D/blobs/sha256\"
 fetched=0; reused=0; healed=0
+fetch_blob() {
+    local rel=\"\$1\" url=\"\$2\" size=\"\$3\"
+    mkdir -p \"\$(dirname \"\$D/\$rel\")\"
+    rm -f \"\$D/\$rel.part\"
+    curl -skf --retry 5 --retry-all-errors -o \"\$D/\$rel.part\" \"\$url\"
+    [[ \"\$(stat -c %s \"\$D/\$rel.part\")\" == \"\$size\" ]]
+    mv \"\$D/\$rel.part\" \"\$D/\$rel\"
+}
 while IFS=\$'\t' read -r rel action url; do
     [[ -z \"\$rel\" ]] && continue
+    size=\$(printf '%s\\n' \"\$rel\" | sed 's/[\\/&]/\\\\&/g')
+    size=\$(grep \"^\$rel\" /host/tmp/sizes.txt | cut -f2)
     case \"\$action\" in
       skip)
         # The ledger says this was delivered, but the ledger is not the node:
@@ -403,15 +437,14 @@ while IFS=\$'\t' read -r rel action url; do
         # node and fall back to fetching -- a stale ledger must never produce an
         # INCOMPLETE oci-dir.
         if [ -s \"\$D/\$rel\" ]; then
+            [[ \"\$(stat -c %s \"\$D/\$rel\")\" == \"\$size\" ]]
             reused=\$((reused+1))
         else
-            mkdir -p \"\$(dirname \"\$D/\$rel\")\"
-            curl -sk -o \"\$D/\$rel\" \"\$url\"
+            fetch_blob \"\$rel\" \"\$url\" \"\$size\"
             healed=\$((healed+1))
         fi ;;
       fetch)
-        mkdir -p \"\$(dirname \"\$D/\$rel\")\"
-        curl -sk -o \"\$D/\$rel\" \"\$url\"
+        fetch_blob \"\$rel\" \"\$url\" \"\$size\"
         fetched=\$((fetched+1)) ;;
       missing)
         echo \"      ERROR: \$rel missing locally; cannot assemble a complete oci-dir\" >&2
@@ -424,25 +457,29 @@ echo \"      fetched=\$fetched reused=\$reused healed=\$healed\"
 # libexpat.so.1 -- the container's lib path is not the host's.)
 # NOTE: inside the chroot /host becomes /, so strip the prefix from the path.
 chroot /host /usr/bin/python3 - \"\${D#/host}\" <<'PY2'
-import json, os, sys
+import hashlib, json, os, sys
 d = sys.argv[1]
 idx = json.load(open(os.path.join(d, 'index.json')))
-missing = []
-for m in idx.get('manifests', []):
-    mf = os.path.join(d, 'blobs', 'sha256', m['digest'].split(':')[1])
-    if not os.path.exists(mf):
-        missing.append(m['digest']); continue
-    man = json.load(open(mf))
-    c = man.get('config', {}).get('digest')
-    if c and not os.path.exists(os.path.join(d, 'blobs', 'sha256', c.split(':')[1])):
-        missing.append(c)
-    for l in man.get('layers', []):
-        if not os.path.exists(os.path.join(d, 'blobs', 'sha256', l['digest'].split(':')[1])):
-            missing.append(l['digest'])
-if missing:
-    sys.exit('INCOMPLETE oci-dir on node: %d blob(s) missing, e.g. %s' % (len(missing), missing[:3]))
-print('      oci-dir complete')
+assert len(idx.get('manifests', [])) == 1
+for ref in idx['manifests']:
+    rel = 'blobs/sha256/' + ref['digest'].split(':', 1)[1]
+    def verify(rel, descriptor):
+        path = os.path.join(d, rel)
+        if os.stat(path).st_size != descriptor['size']:
+            sys.exit('NODE OCI SIZE MISMATCH: ' + rel)
+        h = hashlib.sha256()
+        with open(path, 'rb') as f:
+            for block in iter(lambda: f.read(16 * 1024 * 1024), b''):
+                h.update(block)
+        if h.hexdigest() != descriptor['digest'].split(':', 1)[1]:
+            sys.exit('NODE OCI HASH MISMATCH: ' + rel)
+    verify(rel, ref)
+    man = json.load(open(os.path.join(d, rel)))
+    for descriptor in [man['config'], *man['layers']]:
+        verify('blobs/sha256/' + descriptor['digest'].split(':', 1)[1], descriptor)
+    print('      node manifest, config and all layers SHA-256 verified:', ref['digest'])
 PY2
+rm -f /host/tmp/urls.txt
 "
 
 # --- 7. tar locally, import, tag, push --------------------------------------
@@ -490,7 +527,10 @@ echo '      target tag ready; separate protected-auth publisher follows'
 rm -f "\$T"
 echo '      node tar removed (oci-dir kept as the blob cache)'
 "
-
+if [[ "$PREPARE_ONLY" == "1" ]]; then
+    say "PREPARE_ONLY=1: transfer prepared; no registry push or ledger written"
+    exit 0
+fi
 # Preserve registry credentials through protected exec stdin, not arguments to
 # kubectl or its enclosing bash. The eventual ctr child still has a literal -u
 # argument visible to privileged local users; this does not hide that limitation.
@@ -506,7 +546,14 @@ test "$("${CTR[@]}" images list -q "name==${TARGET}")" = "$TARGET"
 
 # The ledger is written only after the push succeeded, so a future run can
 # safely skip these blobs.
-say "8/8  record the delivery and verify against the registry"
+say "8/8  verify against the registry, then record the delivery"
+# An OCI export can normalize its config bytes (creation timestamps, empty JSON
+# fields). That does not make the registry config equal to Podman's store ID.
+# Verify its ordered diff_ids instead; never claim equality of unrelated IDs.
+REG_USER="$REG_USER" REG_PASS="$REG_PASS" REGISTRY="$REGISTRY" \
+python3 "${SCRIPT_DIR}/verify-harbor.py" --insecure-registry --oci-dir "$OCIDIR" \
+    --repo "$REPO" --tag "$TAG"
+
 DELIVER_IMG_REF="$IMG" python3 - "$OCIDIR" "$LOCAL_CONFIG" "$TAG" "$S3PREFIX" > "$LEDGER" <<'PY'
 import json, os, sys
 d, cfg, tag, s3 = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -564,11 +611,16 @@ PY
 REG_CONFIG=$(printf '%s' "$REG_MANIFEST" | python3 -c \
     'import json,sys; print(json.load(sys.stdin)["config"]["digest"])')
 
-if [[ "$REG_CONFIG" != "$LOCAL_CONFIG" ]]; then
-    printf '\n  local config : %s\n  registry     : %s\n' \
-        "$LOCAL_CONFIG" "$REG_CONFIG" >&2
-    die "digest mismatch: the registry does NOT hold the image we built"
-fi
+OCI_CONFIG=$(python3 - "$OCIDIR" <<'PY'
+import json, os, sys
+idx = json.load(open(os.path.join(sys.argv[1], "index.json")))
+assert len(idx.get("manifests", [])) == 1, "expected exactly one image manifest"
+digest = idx["manifests"][0]["digest"].split(":", 1)[1]
+man = json.load(open(os.path.join(sys.argv[1], "blobs", "sha256", digest)))
+print(man["config"]["digest"])
+PY
+)
+[[ "$REG_CONFIG" == "$OCI_CONFIG" ]] || die "registry config differs from the OCI export"
 
 printf '%s' "$REG_MANIFEST" | python3 -c '
 import json, sys
@@ -583,7 +635,7 @@ print("  layers        : %d  (%.2f GiB compressed)" % (len(layers), total / 2**3
 MANIFEST_DIGEST=$(printf '%s' "$REG_MANIFEST" | python3 -c \
     'import hashlib,sys; b=sys.stdin.buffer.read(); print("sha256:"+hashlib.sha256(b).hexdigest())')
 say "      manifest digest: ${MANIFEST_DIGEST}"
-say "      config digest matches the local build -- image is correctly in Harbor"
+say "      OCI config and ordered rootfs diff IDs verified in Harbor"
 rm -f /tmp/verify-headers.txt
 
 say "DONE -- ${TARGET}"

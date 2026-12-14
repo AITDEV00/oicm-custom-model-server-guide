@@ -25,6 +25,18 @@ The Dockerfile fetches by commit (`git fetch <commit>`), asserts the checked-out
 SHA **and** asserts that tag `R12` points at the same commit. A moved tag fails
 the build. Building from `main` is impossible: no `checkout main` exists.
 
+### Mandatory R12 MoE restoration
+
+R7 deleted `ds41h/kernels/moe_route.cu` while leaving both its consumers
+(`pm_fused.ext()` and `prod_moe_ext.ext()`). `patches/moe-source/moe_route.cu`
+restores the exact compatible upstream source. `Dockerfile.moe-source-fix`
+pins the previously serving image as its base and forces fresh compilation
+and import of both consumer extensions, without a GPU. `verify-loaders.py`
+must not skip the default PM-fused route if the source is absent.
+
+See [BUILD-STATUS.md](BUILD-STATUS.md) for the current validation state. These
+are compile/import and startup tests, not numerical-correctness proof.
+
 ## Build and publish
 
 **Resume work:** read [BUILD-STATUS.md](BUILD-STATUS.md) first. It records the
@@ -158,7 +170,7 @@ serving configuration's environment, and their failures are classified:
 
 | Target | Why it cannot build | Effect on serving |
 |---|---|---|
-| `mpf_pm_fused`, `agrs_pm_rs`, `pm_fused`, `agrs_pmws`, `agrs_pmws_c` | `moe_route.cu` is not in R12's `ds41h/kernels/` | not loaded by the serving paths |
+| `agrs_pm_rs` | `moe_route.cu` is not in R12's `ds41h/kernels/`; this target is not restored by the narrow overlay | the full recipe restores this source; an exact full-build rerun is pending |
 | `c1d`, `c1d_base` | `c1d.py` defaults to `kernels/c1mega/c1mega.cu`; R12 moved it to `srv8m/` | the config-driven `c1mega` target builds |
 | `kernel_capture`, `triton_replay`, `mixed_head`, `mixed_cxx_head2` | `ext()` resolves a live CUDA device; this build is CPU-only | engine JITs on first GPU start |
 | `moe_x2` | builds, but `prebuild_ext` predicts a stale directory tag | engine calls `Engine.moe_x2()`, which computes the correct tag |

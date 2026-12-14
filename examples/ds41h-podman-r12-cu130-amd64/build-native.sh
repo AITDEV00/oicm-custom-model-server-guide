@@ -102,15 +102,11 @@ save_native_snapshot() {
 # ---------------------------------------------------------------------------
 # stage: native
 # ---------------------------------------------------------------------------
-# Targets that cannot build on this pin, and why. Verified by reading the R12
-# sources; none is loaded by the serving code.
+# Targets that cannot build on this pin, and why. Do not classify an absent
+# source as a serving exemption: R7 removed moe_route.cu while retaining BOTH
+# production consumers. The restoration overlay compiles those consumers; this
+# full recipe also restores the source before entering this build stage.
 #
-#   mpf_pm_fused   pm_fused.py syncs `moe_route.cu` from the production `ds41h`
-#   agrs_pm_rs     package, but R12 ships ds41h/kernels WITHOUT moe_route.cu
-#                  (`git ls-tree HEAD ds41h/kernels/` lists 8 files, none of
-#                  them moe_route.cu). Both fail instantly with
-#                  FileNotFoundError. Only prebuild_ext.py names them; no
-#                  serving path imports them.
 #   moe_x2         BUILDS successfully, but prebuild_ext's _moe_x2_targets()
 #                  rebuilds the output tag from a SHORTER key set than
 #                  Engine.moe_x2() uses (it omits the MX_*/X2_* switches that
@@ -129,27 +125,15 @@ save_native_snapshot() {
 #                  a correctness loss, and the build log says so.
 #
 # The assertion below is the guard: a target that is NOT in this list and fails
-# still fails the build, so a genuine regression cannot hide here.
-KNOWN_UNBUILDABLE="mpf_pm_fused agrs_pm_rs moe_x2 w8a16_ext engram_w8a16_ext"
+# still fails the build, so a genuine regression cannot hide here. R7 removed
+# moe_route.cu without updating its live consumers: that is NOT acceptable.
+# The smaller source-restoration overlay must always build this extension pair.
+KNOWN_UNBUILDABLE="moe_x2 w8a16_ext engram_w8a16_ext"
 
-# The same idea for deploy/h200/prebuild_native.py. Measured on this pin
-# (33 of 42 built): each of these fails for a reason that is about the build
-# HOST, not the sources, and the engine JITs a missing extension on first GPU
-# start. Grouped by cause:
-#
-#   moe_route.cu is not in R12's ds41h package
-#     pm_fused agrs_pmws agrs_pmws_c
-#   c1d.py's default C1M_SRC points at kernels/c1mega/c1mega.cu, but R12 moved
-#   the sources to kernels/c1mega/srv8m/. The config passes the real path to
-#   the `c1mega` target (which builds), while c1d/c1d_base keep the stale
-#   default:
-#     c1d c1d_base
-#   ext() resolves a CUDA device at build time (driver.active.get_current_device
-#   / with_cuda=True plus -lcuda) and this build has CUDA_VISIBLE_DEVICES="":
-#     kernel_capture triton_replay mixed_head mixed_cxx_head2
-#
-# Anything outside this list fails the build, so a real regression cannot hide.
-KNOWN_UNBUILDABLE_NATIVE="pm_fused agrs_pmws agrs_pmws_c c1d c1d_base \
+# Native build: PM_FUSED / prod_moe_ext must no longer be permit-listed; both
+# JIT the same mandatory moe_route.cu input along with moe_prefill.cu. Other
+# exempt targets fail only because of build-host CUDA discovery/stale paths.
+KNOWN_UNBUILDABLE_NATIVE="agrs_pmws agrs_pmws_c c1d c1d_base \
 kernel_capture triton_replay mixed_head mixed_cxx_head2"
 
 # Run the two upstream prebuild scripts with the serving configuration's
@@ -157,6 +141,8 @@ kernel_capture triton_replay mixed_head mixed_cxx_head2"
 # without aborting before the second script when the first reports misses.
 build_extensions() {
   local envf="$SRC/deploy/h200/native.env"
+  [ -f "$SRC/ds41h/kernels/moe_route.cu" ] || \
+    fail "mandatory live MoE source missing: $SRC/ds41h/kernels/moe_route.cu"
   say "CUDA extensions (prebuild_ext.py then prebuild_native.py)"
   (
     set -euo pipefail
@@ -211,12 +197,13 @@ build_extensions() {
     "$HOME_DIR/venv/bin/python" "$SRC/deploy/h200/prebuild_native.py" \
       > "$DS41H_LOGS/build_ext_native.log" 2>&1 || {
         # Same treatment as prebuild_ext: allow the known-unbuildable set,
-        # fail on anything else. 33 of 42 build here; the 9 that do not are
-        # stale upstream paths (moe_route.cu is absent from R12, c1d.py points
-        # at kernels/c1mega/c1mega.cu while R12 moved it to srv8m/) plus four
-        # mixed_cxx/triton helpers whose ext() does a live device lookup. The
-        # engine JITs any missing extension on first GPU start, so a miss here
-        # costs warm-up time, not correctness.
+        # fail on anything else. Stale upstream paths (c1d.py points at
+        # kernels/c1mega/c1mega.cu while R12 moved it to srv8m/) and some
+        # mixed_cxx/triton helpers whose ext() does a live device lookup can
+        # be build-host limitations. They must not include a missing required
+        # serving input: the engine JITs only an explicitly allowed target on
+        # first GPU start. Exact counts are measured by the full-build report,
+        # not inferred from this documentation.
         local nfailed unexpected=""
         nfailed=$(sed -n 's/^prebuild_native: \([a-z0-9_]*\) .*  FAIL.*/\1/p' \
                     "$DS41H_LOGS/build_ext_native.log" | sort -u)

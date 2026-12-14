@@ -1,0 +1,67 @@
+# Compile the missing restored production kernel without repeating the giant
+# native build or deploying source into the production /tmp tree at run time.
+# BASE should be the exact current live base (wcache-restart-fix), pinned by digest.
+ARG BASE=localhost/oicm/ds41h:r12-wcache-restart-fix-cu130-amd64
+FROM ${BASE}
+
+USER root
+# Do NOT persist CUDA_VISIBLE_DEVICES= here. An empty process-level selector
+# overrides the NVIDIA device plugin's normal image-level GPU rendering and
+# makes CUDA report zero devices even when Kubelet has allocated four H200s.
+# No selector is necessary for NVCC; CUDA init is required only by the unrelated
+# preexisting native targets that probe a live device during this CPU build.
+ENV HOME=/srv/ds41h \
+    DS41H_HOME=/srv/ds41h \
+    MAX_JOBS=8 \
+    LD_LIBRARY_PATH=/usr/local/cuda/compat
+ENV PYTHONPATH=/srv/ds41h/ds41h/fpr:/srv/ds41h/ds41h:/srv/ds41h/ds41h/runtime
+
+# Install the exact restored upstream source once, into the read-only embedded
+# source checkout. The file was added by pure-cxx commit e251a4f for its
+# PyTorch-shim path. FPR_PURE_CABI is NOT defined, so the original bindings
+# remain exactly the pre-cleanup R6 ones; this is no new C++ engine integration.
+COPY --chown=10000:0 --chmod=0644 patches/moe-source/moe_route.cu \
+    /srv/ds41h/ds41h/ds41h/kernels/moe_route.cu
+
+COPY --chown=10000:0 --chmod=0755 verify-moe-sources.py /app/verify-moe-sources.py
+COPY --chown=10000:0 --chmod=0755 verify-loaders.py /app/verify-loaders.py
+COPY --chown=10000:0 --chmod=0644 test_overlay_patches.py overlay_patch.py /app/
+COPY --chown=10000:0 --chmod=0755 engram_ensure.py /app/engram_ensure.py
+COPY --chown=10000:0 --chmod=0644 test_engram_ensure.py test_runtime_paths.py /app/
+ENV PYTHONPATH=/srv/ds41h/ds41h/fpr:/srv/ds41h/ds41h:/srv/ds41h/ds41h/runtime:/app
+
+# Prove the file is in the image, then compile BOTH live consuming extensions:
+#   mpf_pm_fused (default PM_FUSED=1) and eng_ds41h_moe (PM_FUSED=0).
+# Neither needs a GPU: CPU JIT uses the CUDA 13 compiler and the compat driver
+# stub. Use --no-cache when re-verifying after a source change.
+SHELL ["/bin/bash", "-c"]
+RUN set -eux; \
+    /srv/ds41h/venv/bin/python /app/test_runtime_paths.py; \
+    /srv/ds41h/venv/bin/python /app/test_overlay_patches.py; \
+    /srv/ds41h/venv/bin/python /app/test_engram_ensure.py > /dev/null; echo engram-byte-test-PASS; \
+    rm -rf /tmp/ds41h-moe-test; \
+    mkdir -p /tmp/ds41h-moe-test/ds41h; \
+    cp -a /srv/ds41h/ds41h/fpr /tmp/ds41h-moe-test/ds41h/fpr; \
+    ln -s /srv/ds41h/ds41h/ds41h /tmp/ds41h-moe-test/ds41h/ds41h; \
+    . /srv/ds41h/ds41h/deploy/h200/native.env; \
+    . /srv/ds41h/ds41h/fpr/config/h200_r11_dynk.env; \
+    for kv in ${FPR_FLAGS:-}; do export "$kv"; done; \
+    for kv in ${NATIVE_SW:-}; do export "$kv"; done; \
+    export CUDA_VISIBLE_DEVICES=; \
+    /srv/ds41h/venv/bin/python /app/verify-moe-sources.py \
+        --tree /tmp/ds41h-moe-test/ds41h; \
+    /srv/ds41h/venv/bin/python /app/verify-moe-sources.py --no-compile; \
+    unset CUDA_VISIBLE_DEVICES; \
+    /srv/ds41h/venv/bin/python -c 'import os; assert "CUDA_VISIBLE_DEVICES" not in os.environ'; \
+    rm -rf /tmp/ds41h-moe-test
+
+USER 10000
+ENV NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+ENTRYPOINT ["/app/startup.sh"]
+LABEL ai.ds41h.overlay="moe-source-fix" \
+      ai.ds41h.moe-source.sha256="edb7fe2ead84e5c04f456fed2b7f7bf5b085d2dedaec850a91045e7e10b24384" \
+      ai.ds41h.moe-source.from="AITDEV00/ds41h e251a4f4943a616c6332c925ce47b398a54e073f" \
+      ai.ds41h.upstream-r12="9d6c9673ff42b770892dd8f5b29a5611c8bd370e" \
+      ai.ds41h.moe-source.removed-by="6e15689bb52481f5ec4593b400ec679e9e24227a" \
+      ai.ds41h.moe-source.compat="R6+SMEM_DEVICE0-equivalent source, host bindings under inactive FPR_PURE_CABI guard; R12 loaders compiled/imported"

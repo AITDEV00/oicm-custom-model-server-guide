@@ -4,6 +4,101 @@ Updated: **2026-12-09**. Read this file first when resuming work.
 Treat the live checks in this file as a timestamped snapshot. Query Kubernetes
 again before changing the pod.
 
+## 2026-12-14: accepted V2 and OICM launch note
+
+**The preceding candidates/prose below are historical, not the current accepted
+state.** The final promoted artifact is
+`r12-moe-source-fix-v2-20261210-cu130-amd64` at
+`sha256:71fba2b06a1cc482bd461b7a1ae4e995d0a624ddc6d60249540cdb7ae99d0f3e`.
+The artifact was promoted after both CPU/JIT consumers passed, empty
+`CUDA_VISIBLE_DEVICES` was scoped only to build JIT, and normal NVIDIA
+`NVIDIA_VISIBLE_DEVICES=all` was restored.
+
+The active 4x H200 pod confirms image/model ID and real inference, no container
+restarted after the V2 corrected deployment. Deployment selects
+`ENG_PM_FUSED=0` for the accepted sequential unfused production MoE compatibility
+route; no MoE source was removed, no new pure-CABI engine was used, and both
+modes must remain tested by the image gate. `MIRROR=1` and `ENGRAM_MODEL=/data-volume`
+are required for the OICM read-only model tree and writable `/tmp` runtime mirror.
+No startupProbe or liveness was added to the OICM-deployed pod; standard one-way
+readiness detects lifelong serving readiness without terminating legitimate
+long first-use initialization. The first-time process launches in-place with
+`FPR_WARM=0`, deferring expensive first-use graph/JIT work rather than forking a
+separate synthetic warmup.
+
+The **full launch/digest/source/deploy explanation** is now
+[OICM-H200-LAUNCH.md](OICM-H200-LAUNCH.md), and retained pod
+startup/environment/runtime evidence is pinned to
+`ds41h-h200x4-20261214` in the deployment repository. Live OICM parameters are
+`MODEL_ID=deepseek-ai/DeepSeek-V4.1-Flash` (physical checkpoint path unchanged),
+effective context 524288, CPU32, MEM500Gi, SHM256Gi, H200x4, TP1-native coordinated.
+No staging examples should be blindly applied for resource shape or loose signal
+about baseline 48 CPU / 1400Gi; patch the known current OICM deployment with the
+retained authoritative scripts rather than leaving an unmanaged new service.
+
+
+## 2026-12-10: mandatory upstream MoE source repair (still under test)
+
+The cache corrections described below worked through all 40 layers and four
+H200s, but `_preload_moe()` then failed on **every** start. Upstream commit
+`6e15689bb52481f5ec4593b400ec679e9e24227a` (R7 cleanup) deleted
+`ds41h/kernels/moe_route.cu`, while retaining its consumers. R12 still has
+this deletion. Missing this file is a hard failure, not a build-host
+exemption:
+
+- Default `ENG_PM_FUSED=1` JITs it through `pm_fused.ext()`.
+- `ENG_PM_FUSED=0` is **not** a workaround: `prod_moe().ext()` consumes the
+  same two source files. Both branches must be tested in isolated, fresh
+  builds to exclude an old `.so` cache false-positive.
+- Previous checks treated absence as a `note` and `build-native.sh` allowed
+  the targets as `KNOWN_UNBUILDABLE`: an invalid false-success.
+
+The narrow correction in `patches/moe-source/moe_route.cu` is the exact
+upstream file from `e251a4f4943a616c6332c925ce47b398a54e073f` on
+`origin/pure-cxx`: 569 lines, 29,324 bytes, SHA-256
+`edb7fe2ead84e5c04f456fed2b7f7bf5b085d2dedaec850a91045e7e10b24384`.
+Only that file enters R12. It retains the earlier host-call bindings behind
+an inactive `FPR_PURE_CABI` guard. Kernel arithmetic also has one added macro
+`#define SMEM_DEVICE0`, matching its R12 `common.cuh`/`host.cuh` dependencies.
+It is NOT byte-identical to R6, and this is NOT the later pure-C++ engine.
+Dependencies and both loaders are compared against R12 by
+`test_moe_source_restore.py`; its host tests pass.
+
+Current candidate recipe is `Dockerfile.moe-source-fix` with the recovered
+base `r12-wcache-restart-fix-cu130-amd64`. Feed the existing protected
+registry credentials from the environment. Old runtime-path, cache-race and
+Engram byte-layout tests pass on the real base.
+
+Both production-path CPU/JIT builds passed inside the serving base on
+2026-12-10: `mpf_pm_fused.so` (3,876,936 bytes) and `eng_ds41h_moe.so`
+(3,660,624 bytes), NVCC/C++20 for `sm_90a`, with `ALL_MoE_LOADERS_PASS`.
+The full NVCC/import log is retained locally as `moe-source-build-4.log`.
+The image has 49 layers, preserving all 42 base diff IDs, and its UID-10000
+read-only-root execution tests passed. The final host regression suite and
+Python/shell syntax checks also pass. These prove compilation and imports,
+not mathematical equivalence or model-quality correctness.
+
+**Rejected first candidate:** `r12-moe-source-fix-20261210-cu130-amd64`, manifest
+`sha256:0723d01dc45f8e0e0e39e99fd1ba35a4f3ef007f9b94527eecc7edfc303f84d4`.
+It persisted an empty `CUDA_VISIBLE_DEVICES=` from the JIT build into runtime
+config. Even though kubelet allocated four valid H200 UUIDs, the legacy runtime
+rendered `NVIDIA_VISIBLE_DEVICES=void`: a one-GPU independent probe returned
+`cuInit=100`, exactly like the four-GPU serving pod. No MoE JIT was reached.
+That CUDA selection change was reverted; do not reuse this tag for serving.
+
+Corrected local candidate: `localhost/oicm/ds41h:r12-moe-source-fix-v2-20261210-cu130-amd64`.
+Podman config ID `a85aabd22b23c7191778213825fa6c8816654c177bcd147afaee9290f4935869`.
+It retains `NVIDIA_VISIBLE_DEVICES=all` and `NVIDIA_DRIVER_CAPABILITIES=compute,utility`,
+with **no** persisted `CUDA_VISIBLE_DEVICES`. The empty selector is scoped only
+to the verification RUN. It has 49 layers and preserves all 42 base diff IDs;
+both fresh JIT consumers again passed. A host regression specifically rejects
+any empty CUDA selection in an ENV instruction. Publication and a disposable
+same-image GPU probe are required before promoting the four-GPU pod. Actual
+MoE runtime startup and inference are still **not proven**. The deployment’s
+speculative GPU-selection environment overrides have been removed.
+The existing image's tmpfs/cache-loss from a Recreate replacement requires
+weight-cache reconstruction again and does not imply a kernel regression.
+
 ## Resume here: deployed cache/restart correction
 
 - **Applied image:** `r12-wcache-restart-fix-cu130-amd64`.
