@@ -131,9 +131,23 @@ save_native_snapshot() {
 KNOWN_UNBUILDABLE="moe_x2 w8a16_ext engram_w8a16_ext"
 
 # Native build: PM_FUSED / prod_moe_ext must no longer be permit-listed; both
-# JIT the same mandatory moe_route.cu input along with moe_prefill.cu. Other
-# exempt targets fail only because of build-host CUDA discovery/stale paths.
-KNOWN_UNBUILDABLE_NATIVE="agrs_pmws agrs_pmws_c c1d c1d_base \
+# JIT the same mandatory moe_route.cu input along with moe_prefill.cu.
+#
+# agrs_pmws was removed from this list: ENG_AGRS_WS is in the shipped serving
+# configuration, so it is a serving input, not an optional one. agrs_pmws_c was
+# removed for the same reason and one more: fpr/config/h200_r11_dynk.env sets
+# ENG_AGRS_WS=2, and mode 2 is served by agrs_pmws_cabi (the C ABI table the
+# mixed-C++ MoE piece looks up). Exempting it meant a build-host failure shipped
+# an image that JITs that table on the engine thread at the first mixed step --
+# the fused/agrs stall. prebuild-fused.sh now builds and verifies all six MoE
+# extensions from source and fails the image if any is absent.
+#
+# What stays: targets that genuinely fail for build-host reasons only. c1d and
+# c1d_base are obsolete (c1d.py still points at kernels/c1mega/c1mega.cu, which
+# R12 moved to srv8m/); kernel_capture / triton_replay / mixed_head /
+# mixed_cxx_head2 do a live device lookup inside ext(). Removing an entry here
+# is a deliberate statement that the target IS a serving input.
+KNOWN_UNBUILDABLE_NATIVE="c1d c1d_base \
 kernel_capture triton_replay mixed_head mixed_cxx_head2"
 
 # Run the two upstream prebuild scripts with the serving configuration's

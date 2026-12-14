@@ -1,15 +1,31 @@
 #!/bin/bash
-# prebuild-fused.sh -- compile the fused production-MoE extensions into the image.
+# prebuild-fused.sh -- compile every production-MoE extension the SHIPPED
+# serving configuration selects, and fail the image build if any is missing.
 #
-# Why: R12's default is ENG_PM_FUSED=1 (fpr/engine/engine.py). The fused Python
-# fallback (Engine.p_moe_prod -> pm_fused.Fused.layer) and the native C ABI
-# (agrs_pmws.layer / layer_rs) are separate torch extensions. If any of them is
-# absent, the first mixed step calls torch.utils.cpp_extension.load() and runs
-# NVCC on the engine's main thread while the request is in flight. With the
-# OICM image's FPR_WARM=0 this is the "second mixed step hangs" failure: the
-# first step returns, the next one waits for a multi-minute JIT while the
-# request has no token. Build them at image time, with the restored
-# moe_route.cu, and fail the build if a required .so is missing.
+# Why: none of these are built at request time in production. Each is a
+# torch.utils.cpp_extension.load() target, so a missing .so makes the engine run
+# NVCC on its own thread when the first mixed step arrives. With FPR_WARM=0 that
+# is the "second mixed step hangs" failure: the first step returns, the next one
+# sits in a multi-minute JIT with no token produced.
+#
+# The artifact set is NOT "the four fused ones". It is whatever the resolved
+# switches name:
+#
+#   ENG_PM_FUSED=1 (R12 default)  pm_fused.Fused.layer          -> mpf_pm_fused
+#                                 pm_fused.swiglu_ext           -> mpf_pm_swiglu
+#                                 agrs_pm.FusedRS.layer_rs      -> agrs_pm_rs
+#   ENG_PM_FUSED=0               ds41h.moe (prod_moe_ext)      -> eng_ds41h_moe
+#   ENG_AGRS_WS=1                agrs_pmws.FusedRSWS           -> agrs_pm_rs_ws
+#   ENG_AGRS_WS=2                agrs_pmws_cabi.FusedRSC       -> agrs_pmws_c
+#
+# ENG_AGRS_WS=2 is what fpr/config/h200_r11_dynk.env -- the FPR_CONFIG this
+# image serves -- puts in FPR_FLAGS, so agrs_pmws_c (the C ABI table, symbol
+# fpr_agrs_pmws_table) is mandatory here, not optional. The wrapper's build
+# allowlist used to exempt it; that exemption is gone (build-native.sh) and this
+# script builds and verifies it explicitly.
+#
+# Every target below is built with the restored moe_route.cu so the sources are
+# the production ones; a target that fails fails the image.
 set -euo pipefail
 
 SRC="${DS41H_REPO:-/srv/ds41h/ds41h}"
@@ -36,11 +52,14 @@ fi
 cd "$SRC/fpr"
 
 # A previous failed/partial build leaves an empty directory that torch's loader
-# may treat as an up-to-date build root. The three targets below are exactly the
-# fused paths; the unfused eng_ds41h_moe is built by prebuild_native.py already.
+# may treat as an up-to-date build root. Remove every directory this script is
+# responsible for, so each target below is compiled from source in this image.
 rm -rf kernels/moe_prefill/build/mpf_pm_fused \
+       kernels/moe_prefill/build/mpf_pm_swiglu \
        kernels/agrs/build/agrs_pm_rs \
-       kernels/agrs/build/agrs_pm_rs_ws
+       kernels/agrs/build/agrs_pm_rs_ws \
+       kernels/agrs/build/agrs_pmws_c \
+       engine/build/eng_ds41h_moe
 
 "$PY" - <<'PY'
 import os
@@ -48,6 +67,7 @@ import sys
 
 root = os.environ["PHYS_ROOT"]
 sys.path.insert(0, root)
+sys.path.insert(0, os.path.dirname(root))          # the repo root: fpr.engine.prod_moe_ext
 sys.path.insert(0, os.path.join(root, "kernels"))
 sys.path.insert(0, os.path.join(root, "kernels", "moe_prefill"))
 sys.path.insert(0, os.path.join(root, "kernels", "agrs"))
@@ -60,14 +80,37 @@ agrs_pm.build()
 
 import agrs_pmws
 agrs_pmws.build()
+
+import agrs_pmws_cabi          # ENG_AGRS_WS=2: the C ABI the mixed-C++ MoE piece calls
+agrs_pmws_cabi.ext()
+
+from fpr.engine import prod_moe_ext   # ENG_PM_FUSED=0: production's ds41h.moe kernels
+prod_moe_ext.build()
 PY
 
 check() {
   local f="$1"
-  [ -s "$f" ] || { echo "FATAL: fused MoE extension missing: $f" >&2; exit 1; }
-  echo "fused MoE extension: $f"
+  [ -s "$f" ] || { echo "FATAL: MoE extension missing: $f" >&2; exit 1; }
+  echo "MoE extension: $f ($(stat -c%s "$f") B)"
 }
-check "$SRC/fpr/kernels/moe_prefill/build/mpf_pm_fused/mpf_pm_fused.so"
-check "$SRC/fpr/kernels/moe_prefill/build/mpf_pm_swiglu/mpf_pm_swiglu.so"
-check "$SRC/fpr/kernels/agrs/build/agrs_pm_rs/agrs_pm_rs.so"
-check "$SRC/fpr/kernels/agrs/build/agrs_pm_rs_ws/agrs_pm_rs_ws.so"
+SRC_SO="$SRC/fpr"
+check "$SRC_SO/kernels/moe_prefill/build/mpf_pm_fused/mpf_pm_fused.so"
+check "$SRC_SO/kernels/moe_prefill/build/mpf_pm_swiglu/mpf_pm_swiglu.so"
+check "$SRC_SO/kernels/agrs/build/agrs_pm_rs/agrs_pm_rs.so"
+check "$SRC_SO/kernels/agrs/build/agrs_pm_rs_ws/agrs_pm_rs_ws.so"
+check "$SRC_SO/kernels/agrs/build/agrs_pmws_c/agrs_pmws_c.so"
+check "$SRC_SO/engine/build/eng_ds41h_moe/eng_ds41h_moe.so"
+
+# The C ABI is a symbol contract, not just a file: the driver's MoE piece looks
+# up fpr_agrs_pmws_table and refuses to run if the entry points do not match.
+# A .so built from a different source revision would still be a valid ELF, so
+# check the table symbol and the source digest stamp baked into the binary.
+CABI="$SRC_SO/kernels/agrs/build/agrs_pmws_c/agrs_pmws_c.so"
+grep -aq 'fpr_agrs_pmws_table' "$CABI" || {
+  echo "FATAL: $CABI has no fpr_agrs_pmws_table symbol" >&2; exit 1; }
+STAMP=$(sed -n 's/.*AGRS_PMWS_SRC_MD5 "\([0-9a-f]*\)".*/\1/p' \
+          "$SRC_SO/kernels/agrs/build/pmc_src/agrs_pmws_md5.h" 2>/dev/null | head -1)
+[ -n "$STAMP" ] || { echo "FATAL: agrs_pmws_md5.h source stamp missing" >&2; exit 1; }
+grep -aq "$STAMP" "$CABI" || {
+  echo "FATAL: $CABI does not carry its source stamp $STAMP (stale binary)" >&2; exit 1; }
+echo "agrs_pmws_c: fpr_agrs_pmws_table present, source stamp $STAMP"
