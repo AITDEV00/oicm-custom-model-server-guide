@@ -94,6 +94,20 @@ export NATIVE_SEATS
 # ---------------------------------------------------------------------------
 for kv in ${NATIVE_SW:-}; do export "$kv"; done
 
+# R12's default PM_FUSED=1 uses two prebuilt torch extensions. If the image was
+# built without them, the engine would JIT them on the first mixed step, on the
+# serving thread, with FPR_WARM=0: the fused-mode stall. Fail at startup with a
+# precise message instead of letting a live request sit in NVCC.
+if [ "${ENG_PM_FUSED:-1}" = 1 ]; then
+  fused_so=(
+    "$NR/fpr/kernels/moe_prefill/build/mpf_pm_fused/mpf_pm_fused.so"
+    "$NR/fpr/kernels/moe_prefill/build/mpf_pm_swiglu/mpf_pm_swiglu.so"
+  )
+  for so in "${fused_so[@]}"; do
+    [ -s "$so" ] || fatal "ENG_PM_FUSED=1 but fused MoE extension is missing: $so (rebuild the image with prebuild-fused.sh, or set ENG_PM_FUSED=0)"
+  done
+fi
+
 SEATS=${NATIVE_SEATS:-256}
 export ENGINE=fpr ASYNC=1 FPR_SEATS="$SEATS" MAX_SEQS="$SEATS"
 

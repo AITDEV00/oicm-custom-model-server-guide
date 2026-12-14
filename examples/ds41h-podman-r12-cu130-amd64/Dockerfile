@@ -287,6 +287,15 @@ RUN --mount=type=cache,target=/tree,sharing=locked \
     MAX_JOBS="$MAX_JOBS" FORCE_XGR="$FORCE_XGR" \
     /usr/local/bin/build-native.sh
 
+# R12's default is ENG_PM_FUSED=1. The fused Python fallback and the native
+# agrs workspace are separate torch extensions; build-native.sh's prebuild list
+# can leave their directories empty on this pin. Build them explicitly here so
+# the first mixed step never runs NVCC on the engine thread (the fused-mode
+# hang at FPR_WARM=0). This is CPU-only and uses the restored moe_route.cu.
+COPY --chmod=0755 prebuild-fused.sh /usr/local/bin/prebuild-fused.sh
+RUN --mount=type=tmpfs,target=/tmp \
+    MAX_JOBS="$MAX_JOBS" /usr/local/bin/prebuild-fused.sh
+
 # ---------------------------------------------------------------------------
 # 8. Assertions that belong to the image, not the build script: the b2a_r9
 #    directory the SHIPPED native.env names, plus a fast sanity check.
@@ -303,7 +312,10 @@ RUN set -eux; \
     test -x "$DS41H_REPO/frontend_cxx/build/frontend_cxx"; \
     test -f "$DS41H_REPO/fpr/build/prebuilt.env"; \
     test -f /srv/ds41h/PREBUILT_SOS.txt; \
-    echo "native artifacts: OK"
+    test -s "$DS41H_REPO/fpr/kernels/moe_prefill/build/mpf_pm_fused/mpf_pm_fused.so"; \
+    test -s "$DS41H_REPO/fpr/kernels/agrs/build/agrs_pm_rs/agrs_pm_rs.so"; \
+    test -s "$DS41H_REPO/fpr/kernels/agrs/build/agrs_pm_rs_ws/agrs_pm_rs_ws.so"; \
+    echo "native artifacts: OK (including fused MoE)"
 
 # ---------------------------------------------------------------------------
 # 8b. TRIM what the NATIVE layer leaves behind.
