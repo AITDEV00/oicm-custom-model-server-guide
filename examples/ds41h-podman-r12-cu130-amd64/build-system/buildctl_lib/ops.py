@@ -742,11 +742,45 @@ def validate_payload(wt: Path, ctx: Path) -> list[str]:
     return sorted(strays)
 
 
+# The prebuilt torch extensions are consumed at runtime by the engine's CE.load buildguard: it
+# dlopens the staged .so directly, but only while a build.ninja sits next to it (the file doubles
+# as the record that the shipped -D defines are the ones being asked for). EXCLUDES strip that
+# state from the payload, which demoted every extension to a from-scratch JIT rebuild on each
+# cold start (observed live on 2026-12-15: ds41h_candidates, ds41h_sparse_decode, route2_ext,
+# moe_raw_ext and attn_dense_ext_pdl all rebuilt after mirror time, while the reference image
+# loads the same prebuilts instantly). The state is copied back from the worktree for exactly
+# the directories that staged a prebuilt .so.
+EXT_STATE_NAMES = ("build.ninja", ".ninja_deps", ".ninja_log")
+
+
+def _restore_ext_build_state(wt: Path, staged: Path) -> int:
+    restored = 0
+    for so in staged.rglob("*.so"):
+        rel = so.relative_to(staged).as_posix()
+        if not rel.startswith("fpr/"):
+            continue
+        wt_dir = wt / so.parent.relative_to(staged)
+        if not (wt_dir / "build.ninja").is_file():
+            continue                                  # not a ninja-built extension directory
+        for f in sorted(wt_dir.iterdir()):
+            if f.is_dir() or f.name == so.name:
+                continue
+            if f.name in EXT_STATE_NAMES or f.name.endswith(".o"):
+                dst = so.parent / f.name
+                if not dst.exists():
+                    shutil.copy2(f, dst)
+                    restored += 1
+    return restored
+
+
 def stage_payload(p: config.Paths, commit: str) -> Path:
     ctx = p.payload / f"ctx-{commit[:12]}"
     shutil.rmtree(ctx, ignore_errors=True)
     wt = p.worktrees / commit[:12]
     _rsync(wt, ctx / "rootfs/srv/ds41h/ds41h")
+    state = _restore_ext_build_state(wt, ctx / "rootfs/srv/ds41h/ds41h")
+    if state:
+        print(f"stage: restored {state} ninja build-state file(s) next to the prebuilt extensions")
     _rsync(p.native_build, ctx / "rootfs/srv/ds41h/build/native")
     app = ctx / "rootfs/app"
     app.mkdir(parents=True, exist_ok=True)
