@@ -65,3 +65,32 @@ Earlier behaviour, for comparison: one compiler at a time and ~12% CPU.
   different image ids (`a7922b5d…` vs `f28142cc…`) with an identical payload key, so the difference
   is assembly metadata rather than artifacts. Reported, not hidden.
 * **No GPU numbers.** Build speed is not inference speed; nothing here says anything about tok/s.
+
+## Independent cold build (separate root, empty CAS, empty ccache, no seeding)
+
+```
+frontend   31.6 s
+xgr        26.6 s
+core       53.2 s
+nd         32.8 s
+ext       444.6 s
+native_ext 467.6 s
+moe        96.6 s
+c1        123.6 s
+-------------------------
+total    1284.77 s   (21 m 25 s)    all phases rc=0, 0 failures
+```
+
+4.4× faster than the ~95-minute baseline, with nothing reused.
+
+Artifact comparison against the image-derived set: **7 of 72 byte-identical, 65 differ**. The
+differences are embedded source-path strings only — identical size, identical symbol counts, and two
+independent cold compiles of the same target produce the identical hash. The toolchain is
+deterministic; the reference image was built from a different source-path layout.
+
+Two consequences:
+
+1. seeding is a development shortcut, not a release path — see `docs/REVIEW_2_FIXES.md`;
+2. the cold image `localhost/oicm/ds41h:r12.1-cold` (`de65d9132607`) fails verification on
+   `moe_x2` alone, because `--only moe_x2` matches no target and the artifact only ever existed in
+   the reference image. The failure is real and is not worked around.
