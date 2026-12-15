@@ -242,7 +242,8 @@ push-ds41h-r12-cu130: # DS41H: push the VERIFIED immutable image ID; gate refuse
 		{ echo "push: REFUSED -- no current PASS receipt for $(DS41H_IMAGE)"; exit 1; }; \
 	echo "pushing $$id as $(DS41H_REGISTRY)/$(DS41H_REPO):$(DS41H_TAG)"; \
 	podman push --digestfile "$(DS41H_BUILD_ROOT)/logs/push-digest-$(DS41H_TAG).txt" \
-		"$$id" "$(DS41H_REGISTRY)/$(DS41H_REPO):$(DS41H_TAG)"; \
+		"$$id" "$(DS41H_REGISTRY)/$(DS41H_REPO):$(DS41H_TAG)" && \
+	test -s "$(DS41H_BUILD_ROOT)/logs/push-digest-$(DS41H_TAG).txt" && \
 	echo "registry digest: $$(cat "$(DS41H_BUILD_ROOT)/logs/push-digest-$(DS41H_TAG).txt")"
 
 verify-ds41h-r12-cu130-harbor: # DS41H: read-only Harbor check (manifest + config diff_ids vs local)
