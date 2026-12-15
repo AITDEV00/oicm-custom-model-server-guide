@@ -138,6 +138,14 @@ def compare(img: dict[str, str], wt: dict[str, str]) -> tuple[list[str], list[st
 
 
 def cmd_seed(p: config.Paths, args) -> int:
+    # Seeding writes artifacts into the worktree and the build root -- the same state a compile
+    # mutates -- so it holds the workspace lock for its whole run, read-only probing included.
+    from buildctl_lib.ops import workspace_lock
+    with workspace_lock(p, 0):
+        return _seed_locked(p, args)
+
+
+def _seed_locked(p: config.Paths, args) -> int:
     image = args.from_image
     if not image_exists(image):
         print(f"seed: image {image} is not present locally", flush=True)

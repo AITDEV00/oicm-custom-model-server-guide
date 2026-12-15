@@ -463,14 +463,19 @@ def workspace_lock(p: config.Paths, timeout: float = 0):
 def cmd_compile(p: config.Paths, args) -> int:
     p.ensure()
     commit = resolve_commit(p, args.commit)
-    wt = ensure_worktree(p, commit)
-    applied = apply_overlays(wt)
-    if applied:
-        print(f"compile: overlays applied {applied}")
-    staged = stage_deps(p, wt)
+    # The lock is taken BEFORE any mutation. ensure_worktree/apply_overlays/stage_deps all write
+    # into shared state (the worktree, the overlay files, the pinned deps); running them unlocked
+    # lets a concurrent compile or package observe a half-staged tree. Two simultaneous compiles
+    # were tested before, but a compile racing a *package* was not, and package reads exactly
+    # these paths.
     lock_ctx = workspace_lock(p, float(getattr(args, "wait", 0) or 0))
     lock_ctx.__enter__()
     try:
+        wt = ensure_worktree(p, commit)
+        applied = apply_overlays(wt)
+        if applied:
+            print(f"compile: overlays applied {applied}")
+        staged = stage_deps(p, wt)
         return _compile_locked(p, args, commit, wt, staged)
     finally:
         lock_ctx.__exit__(None, None, None)
@@ -566,7 +571,11 @@ def _compile_locked(p: config.Paths, args, commit: str, wt: Path, staged) -> int
            "-e", f"BUILDCTL_BUILDER_ID={image_id('localhost/oicm/ds41h:builder-r12.1')}",
            # Only we can be building here, so a baton found now is provably orphaned.
            "-e", "BUILDCTL_WORKSPACE_LOCK=1",
-           "-e", f"BUILDCTL_CPU_BUDGET={getattr(args, 'cpu_budget', 0) or 0}"]
+           "-e", f"BUILDCTL_CPU_BUDGET={getattr(args, 'cpu_budget', 0) or 0}",
+           # Pinned-profile floor, not a substitute for reconciliation: the plan must have at
+           # least the 32 targets this profile's prebuild table offers (30 + the --async and
+           # --moe-x2 additions). A smaller plan means the listing lost lines again.
+           "-e", "BUILDCTL_EXPECT_EXT=32"]
     if args.force_target:
         env += ["-e", f"FORCE_TARGETS={args.force_target}"]
     phases = [args.only] if args.only else []
@@ -616,11 +625,17 @@ def _rsync(src: Path, dst: Path, extra: list[str] | None = None) -> None:
     run(cmd, log=config.build_root() / "logs" / "rsync.log")
 
 
+# Vendored trees that legitimately repeat a segment in their upstream layout. Adding a name here
+# requires evidence that the repeat is upstream's own; everything else repeated is residue.
+VENDORED_REPEATS = {"googletest"}
+
+
 def _duplicated_segment(rel: str) -> str:
     """`fpr/kernels/kernels/...` or `build/native/native/...`: a directory copied into itself."""
     parts = rel.split("/")
     for i in range(len(parts) - 1):
-        if parts[i] == parts[i + 1] and parts[i] not in ("", "."):
+        # `__` is CMake's depfile escape for a relative up-up hop, not a directory repeated.
+        if parts[i] == parts[i + 1] and parts[i] not in ("", ".", "__", *VENDORED_REPEATS):
             return "/".join(parts[: i + 2])
     return ""
 
@@ -668,13 +683,16 @@ def validate_payload(wt: Path, ctx: Path) -> list[str]:
             continue
         if rel.startswith(".git") or rel.endswith(".pyc") or "__pycache__" in rel:
             continue
-        # Vendored dependencies keep their upstream layout, which legitimately repeats a segment
-        # (googletest/googletest). Check them before the duplication heuristic, or it flags them.
-        if "/xgrammar-" in "/" + rel or rel.startswith("xgrammar-") or "/third_party/" in "/" + rel:
-            continue
+        # Duplication is checked BEFORE the vendored/build-dir exemptions: this exact ordering let
+        # `frontend_cxx/third_party/build/build/` (2 376 files) and `.../install/install/` (47)
+        # ship, because the third_party exemption swallowed the copy-into-itself residue that
+        # happened to sit under it. Vendored *layout* repeats (googletest/googletest) are allowed
+        # by name in _duplicated_segment; being inside third_party is not itself an exemption.
         dup = _duplicated_segment(rel)
         if dup:
             strays.append(f"{rel}  (duplicated segment: {dup})")
+            continue
+        if "/xgrammar-" in "/" + rel or rel.startswith("xgrammar-") or "/third_party/" in "/" + rel:
             continue
         if any(seg in BUILD_PARTS or seg.startswith(("build_", "build-")) for seg in rel.split("/")[:-1]):
             continue
@@ -720,6 +738,17 @@ def payload_key(ctx: Path, extra: dict | None = None) -> str:
 
 def cmd_package(p: config.Paths, args) -> int:
     commit = resolve_commit(p, args.commit)
+    # Packaging copies from the worktree the compile path mutates; without the lock it can stage a
+    # payload from a tree a concurrent compile is halfway through rebuilding.
+    lock_ctx = workspace_lock(p, 0)
+    lock_ctx.__enter__()
+    try:
+        return _package_locked(p, args, commit)
+    finally:
+        lock_ctx.__exit__(None, None, None)
+
+
+def _package_locked(p: config.Paths, args, commit: str) -> int:
     tag = args.tag
     ctx = stage_payload(p, commit)
     # The base is part of the image identity: a new dependency image must not be papered over by a

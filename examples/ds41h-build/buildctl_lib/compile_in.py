@@ -473,13 +473,14 @@ def phase_ext(env: dict[str, str]) -> dict:
     os.environ.pop("W8A16_DEFS", None)
     t0 = time.time()
     budget = cpu_budget(int(os.environ.get("BUILDCTL_CPU_BUDGET", "0")) or None)
-    try:
-        names = ext_target_names()
-    except Exception:  # noqa: BLE001
-        names = []
+    # A failed enumeration is a failure, not a cue to run something unenumerated. The serial
+    # fallback used to absorb this; it builds the same table in the end, but with no per-target
+    # record to reconcile against, so a silent omission would stay invisible.
+    names = ext_target_names()
     if not names:
-        print("ext: could not enumerate targets; falling back to the serial driver", flush=True)
-        return _phase_ext_serial(env, t0)
+        print("ext: REFUSING -- target enumeration returned nothing", flush=True)
+        return {"phase": "ext", "rc": 3, "seconds": round(time.time() - t0, 1),
+                "log": str(LOG / "phase-ext.log"), "targets": []}
     groups = shard_targets(names, budget)
     print(f"ext: {len(names)} targets in {len(groups)} shards, cpu budget {budget}", flush=True)
     # Guard against the listing and the build disagreeing: the reference profile builds 32 targets
@@ -493,8 +494,45 @@ def phase_ext(env: dict[str, str]) -> dict:
                 "log": str(LOG / "phase-ext.log"), "targets": names}
     rc, results = run_shards("ext", groups, budget, env, "phase-ext")
     _aggregate_cas("ext")
+    # Reconcile the plan against the build record: every scheduled target must have printed a
+    # result line ("ok" or an error). A shard exits 0 when its own targets succeed, but a target
+    # that never ran at all leaves no line and no failure -- that is exactly how moe_x2 went
+    # missing while every phase reported success.
+    done = _parse_target_results(LOG / "phase-ext.log")
+    missing = sorted(set(names) - set(done))
+    failed = sorted(n for n, ok in done.items() if not ok)
+    if missing or failed:
+        print(f"ext: REFUSING -- {len(missing)} never ran: {missing}; "
+              f"{len(failed)} failed: {failed}", flush=True)
+        rc = rc or 3
     return {"phase": "ext", "rc": rc, "seconds": round(time.time() - t0, 1),
-            "log": str(LOG / "phase-ext.log"), "shards": results, "budget": budget}
+            "log": str(LOG / "phase-ext.log"), "shards": results, "budget": budget,
+            "planned": names, "completed": sorted(done), "failed": failed, "never_ran": missing}
+
+
+_RESULT_LINE = None
+
+
+def _parse_target_results(log_path) -> dict[str, bool]:
+    """`prebuild_ext: <name>  <seconds> s  ok|error...` -> {name: ok}.
+
+    Built from the driver's own result line rather than the shard bookkeeping: the shard records
+    that the process exited, the result line records that the target actually produced (or
+    reported) its artifact.
+    """
+    import re as _re
+
+    global _RESULT_LINE
+    if _RESULT_LINE is None:
+        _RESULT_LINE = _re.compile(r"^prebuild_ext:\s+(\S+)\s+\S+\s+s\s+(.*)$", _re.M)
+    out: dict[str, bool] = {}
+    try:
+        text = Path(log_path).read_text(errors="replace")
+    except OSError:
+        return out
+    for m in _RESULT_LINE.finditer(text):
+        out[m.group(1)] = m.group(2).strip() == "ok"
+    return out
 
 
 def _phase_ext_serial(env: dict[str, str], t0: float) -> dict:
