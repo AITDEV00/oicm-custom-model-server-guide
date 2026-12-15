@@ -133,22 +133,23 @@ KNOWN_UNBUILDABLE="moe_x2 w8a16_ext engram_w8a16_ext"
 # Native build: PM_FUSED / prod_moe_ext must no longer be permit-listed; both
 # JIT the same mandatory moe_route.cu input along with moe_prefill.cu.
 #
-# agrs_pmws was removed from this list: ENG_AGRS_WS is in the shipped serving
-# configuration, so it is a serving input, not an optional one. agrs_pmws_c was
-# removed for the same reason and one more: fpr/config/h200_r11_dynk.env sets
-# ENG_AGRS_WS=2, and mode 2 is served by agrs_pmws_cabi (the C ABI table the
-# mixed-C++ MoE piece looks up). Exempting it meant a build-host failure shipped
-# an image that JITs that table on the engine thread at the first mixed step --
-# the fused/agrs stall. prebuild-fused.sh now builds and verifies all six MoE
-# extensions from source and fails the image if any is absent.
+# agrs_pmws / agrs_pmws_c, mixed_head, mixed_cxx_head2, kernel_capture and
+# triton_replay were all removed after being reproduced. The MoE two are serving
+# inputs (ENG_AGRS_WS=2). The other four never had a real defect: they failed with
+# `IndexError: list index out of range` inside torch's _get_cuda_arch_flags because
+# prebuild_native.py never pinned TORCH_CUDA_ARCH_LIST on a GPU-less host. With the
+# pin in place they build in ~12-16 s each (fork commit "build: pin the arch list"),
+# and mixed_head is a serving input (ENG_MIXED_HEAD_PRECAPTURE=1).
 #
-# What stays: targets that genuinely fail for build-host reasons only. c1d and
-# c1d_base are obsolete (c1d.py still points at kernels/c1mega/c1mega.cu, which
-# R12 moved to srv8m/); kernel_capture / triton_replay / mixed_head /
-# mixed_cxx_head2 do a live device lookup inside ext(). Removing an entry here
-# is a deliberate statement that the target IS a serving input.
-KNOWN_UNBUILDABLE_NATIVE="c1d c1d_base \
-kernel_capture triton_replay mixed_head mixed_cxx_head2"
+# What is left are the two targets whose SOURCE FILES were deleted by upstream R7
+# and which R12 does not use: c1d and c1d_base name kernels/c1mega/c1mega.cu and
+# kernels/hsdtail/c1d_base.cu, neither of which exists. The served drafters are the
+# c1d3 kinds selected by ENG_HSDT's c1d= / HSDT_LANE_C1D, built by prebuild-served.sh
+# (which verifies all four C1 artifacts). Keeping these two entries only stops the
+# build from failing on sources that are gone by design; it no longer hides a
+# serving input. If upstream ever restores the files, delete the entries and the
+# target becomes mandatory again.
+KNOWN_UNBUILDABLE_NATIVE="c1d c1d_base"
 
 # Run the two upstream prebuild scripts with the serving configuration's
 # environment, exactly as deploy/h200/build_native.sh does for `has ext`, but

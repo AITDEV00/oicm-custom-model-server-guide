@@ -108,6 +108,11 @@ for kv in ${NATIVE_SW:-}; do export "$kv"; done
 #
 # fpr/config/h200_r11_dynk.env sets ENG_AGRS_WS=2, ENG_MOE_CXX_FUSED=1 and
 # ENG_AGRS_RSF=1, so agrs_pmws_c is required by the shipped configuration.
+#
+# The C1 fast-path megakernels are checked from fpr/build/c1_artifacts.json, which
+# prebuild-served.sh writes from the same switches (C1M_SRC / C1M_WIDE_SRC /
+# ENG_HSDT c1d= / HSDT_LANE_C1D). Reading the manifest keeps this gate honest when
+# a switch changes: it checks what was built for THIS profile, not four names.
 _eff() {   # _eff NAME DEFAULT  (caller export wins, else the config's FPR_FLAGS)
   local v
   eval "v=\${$1:-}"
@@ -145,6 +150,16 @@ if [ -n "$cabi" ]; then
     fatal "ENG_AGRS_WS=2 but $(basename "$cabi") has no fpr_agrs_pmws_table symbol"
 fi
 say "prebuilt MoE extensions present (ENG_PM_FUSED=$PMF ENG_AGRS_WS=$AWS): ${#need[@]} checked"
+
+# C1 fast path: the manifest prebuild-served.sh wrote lists the megakernels built
+# for this profile (narrow + wide verifier, main + lane drafter). Absent manifest
+# or absent artifact is fatal: the engine would JIT it on its own thread.
+C1MAN="$NR/fpr/build/c1_artifacts.json"
+[ -f "$C1MAN" ] || fatal "C1 fast-path manifest missing: $C1MAN (image built without prebuild-served.sh)"
+while IFS= read -r so; do
+  [ -s "$so" ] || fatal "C1 fast-path artifact missing: $so (rebuild with prebuild-served.sh)"
+done < <(python3 -c 'import json,sys; [print(x["artifact"]) for x in json.load(open(sys.argv[1]))]' "$C1MAN" 2>/dev/null || true)
+say "C1 fast-path artifacts present: $(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$C1MAN" 2>/dev/null || echo 0) checked"
 
 SEATS=${NATIVE_SEATS:-256}
 export ENGINE=fpr ASYNC=1 FPR_SEATS="$SEATS" MAX_SEQS="$SEATS"

@@ -296,6 +296,14 @@ COPY --chmod=0755 prebuild-fused.sh /usr/local/bin/prebuild-fused.sh
 RUN --mount=type=tmpfs,target=/tmp \
     MAX_JOBS="$MAX_JOBS" /usr/local/bin/prebuild-fused.sh
 
+# The C1 fast path: narrow + wide verifier megakernels and the k=3 / k=7 drafters
+# named by the served switches. prebuild_native.py builds the narrow verifier and
+# only the s8m_nox2 drafter kind, so the wide verifier and the two r11 drafters
+# R12 actually selects were absent and got JIT-compiled on the engine thread.
+COPY --chmod=0755 prebuild-served.sh /usr/local/bin/prebuild-served.sh
+RUN --mount=type=tmpfs,target=/tmp \
+    MAX_JOBS="$MAX_JOBS" /usr/local/bin/prebuild-served.sh
+
 # ---------------------------------------------------------------------------
 # 8. Assertions that belong to the image, not the build script: the b2a_r9
 #    directory the SHIPPED native.env names, plus a fast sanity check.
@@ -324,7 +332,10 @@ RUN set -eux; \
     STAMP="$(sed -n 's/.*AGRS_PMWS_SRC_MD5 "\([0-9a-f]*\)".*/\1/p' "$R/kernels/agrs/build/pmc_src/agrs_pmws_md5.h" | head -1)"; \
     test -n "$STAMP"; \
     grep -aq "$STAMP" "$R/kernels/agrs/build/agrs_pmws_c/agrs_pmws_c.so"; \
-    echo "native artifacts: OK (six MoE extensions, agrs_pmws_c table + stamp $STAMP)"
+    test -s "$R/build/c1_artifacts.json"; \
+    while IFS= read -r so; do test -s "$so"; done < <(python3 -c 'import json,sys; [print(x["artifact"]) for x in json.load(open(sys.argv[1]))]' "$R/build/c1_artifacts.json"); \
+    test "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$R/build/c1_artifacts.json")" -ge 3; \
+    echo "native artifacts: OK (six MoE extensions, agrs_pmws_c table + stamp $STAMP, C1 fast path $(python3 -c 'import json,sys; print(",".join(x["name"] for x in json.load(open(sys.argv[1]))))' "$R/build/c1_artifacts.json"))"
 
 # ---------------------------------------------------------------------------
 # 8b. TRIM what the NATIVE layer leaves behind.
