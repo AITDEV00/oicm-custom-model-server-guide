@@ -128,9 +128,9 @@ Verified: a concurrent `compile` is refused cleanly; the first build completes n
 
 | Item | Status |
 |---|---|
-| `moe_x2` cannot be built by this toolchain | **confirmed** — see below |
+| `moe_x2` omitted from the shard plan | **fixed and built** (see below) |
 | depfile-based include closure | not done (parser, fails closed) |
-| `cuobjdump` device-arch verification | not done (raw marker scan + `readelf -A`) |
+| `cuobjdump` device-arch verification | in progress (buildctl_lib/bincompare.py, SASS-based) |
 | plan recomputing descriptors per target | partial: environment-level staleness now detected |
 | GPU correctness / tok/s | pending, no H200 on this host |
 
