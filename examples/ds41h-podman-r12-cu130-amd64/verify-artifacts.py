@@ -41,6 +41,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import envparse  # noqa: E402
+
 FPR = "fpr"
 
 # (key, relative path under <repo>/fpr, required when)
@@ -56,33 +59,25 @@ ARTIFACTS = {
 
 def _expand(path: str) -> str:
     """native.env writes FPR_CONFIG as ${DS41H_REPO}/...; expand it the way the shell would."""
-    if os.environ.get("DS41H_REPO"):
-        path = path.replace("${DS41H_REPO}", os.environ["DS41H_REPO"]).replace("$DS41H_REPO", os.environ["DS41H_REPO"])
-    return os.path.expandvars(path)
+    return envparse.expand(path)
 
 
 def switches(root: Path) -> dict[str, str]:
-    """native.env (NATIVE_SW + FPR_CONFIG), then FPR_CONFIG's FPR_FLAGS; a set variable wins."""
+    """native.env (NATIVE_SW + FPR_CONFIG), then FPR_CONFIG's FPR_FLAGS; a set variable wins.
+
+    Both values are multi-line quoted strings, so they are read with envparse rather
+    than line-by-line: reading one line of NATIVE_SW saw `STATE_SLOTS=320` and missed
+    the other 160 switches, which is how ENG_AGRS_WS=2 stayed invisible.
+    """
     sw: dict[str, str] = {}
-    envf = root / "deploy/h200/native.env"
-    cfg = os.environ.get("FPR_CONFIG", "")
-    if envf.is_file():
-        for line in envf.read_text().splitlines():
-            if line.startswith("NATIVE_SW="):
-                for kv in line.split("=", 1)[1].strip().strip('"').split():
-                    if "=" in kv:
-                        sw.setdefault(*kv.split("=", 1))
-            elif line.startswith("FPR_CONFIG=") and not cfg:
-                cfg = line.split("=", 1)[1].strip().strip('"')
-    cfg = _expand(cfg)
+    a = envparse.assignments(root / "deploy/h200/native.env")
+    sw.update(envparse.pairs(a.get("NATIVE_SW", "")))
+    cfg = _expand(os.environ.get("FPR_CONFIG", "") or a.get("FPR_CONFIG", ""))
     sw["FPR_CONFIG"] = cfg
     if cfg and Path(cfg).is_file():
-        for line in Path(cfg).read_text().splitlines():
-            if line.startswith("FPR_FLAGS="):
-                for kv in line.split("=", 1)[1].strip().strip('"').split():
-                    if "=" in kv:
-                        sw.setdefault(*kv.split("=", 1))
-    for name in ("ENG_PM_FUSED", "ENG_AGRS_WS", "ENG_AGRS_RSF"):
+        for k, v in envparse.pairs(envparse.assignments(Path(cfg)).get("FPR_FLAGS", "")).items():
+            sw.setdefault(k, v)
+    for name in ("ENG_PM_FUSED", "ENG_AGRS_WS", "ENG_AGRS_RSF", "ENG_MIXED_HEAD_KIND"):
         if os.environ.get(name) is not None:
             sw[name] = os.environ[name]
     return sw
