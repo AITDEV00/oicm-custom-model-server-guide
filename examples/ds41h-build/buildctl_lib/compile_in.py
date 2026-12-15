@@ -41,33 +41,37 @@ def install_shim(who: str, force: set[str] | None = None):
     return shim
 
 
-def clear_stale_batons(root: Path) -> list[str]:
-    """Release PyTorch's JIT batons that no live process holds.
+def clear_stale_batons(root: Path, only_if_locked: bool = True) -> list[str]:
+    """Remove PyTorch JIT batons that cannot belong to a live build.
 
-    `torch.utils.cpp_extension` serialises builds per build directory with
-    `torch/utils/file_baton.py`, an flock on `<build_dir>/lock`. The holder releases it on normal
-    exit only, so an interrupted build (SIGTERM, SIGKILL, a closed terminal) leaves the file locked
-    from the *file's* point of view only if a process still holds the fd -- otherwise the file just
-    sits there. Either way the next build blocks in `FileBaton.wait()` before running a single
-    compiler, which looks exactly like a hang and burns no CPU.
+    `torch/utils/file_baton.py` is NOT an advisory lock. It creates the lock file with
+    `os.open(path, O_CREAT | O_EXCL)` and `wait()` polls `os.path.exists`. Nothing holds an flock,
+    so acquiring one proves nothing -- an earlier version of this function did exactly that and
+    would happily delete the baton of a running build, letting two compilers into one directory.
 
-    Acquiring the lock non-blocking is the test: success means nobody holds it, so the leftover can
-    be removed. This is why an interrupted build must not require a manual cleanup step.
+    Correct liveness test: hold the workspace lock. Only one `compile` can hold it, so any baton
+    present while we hold it is orphaned by construction. Without that lock this function refuses
+    to touch anything, because it has no way to tell a stale baton from a live one.
     """
-    import fcntl
+    held = os.environ.get("BUILDCTL_WORKSPACE_LOCK", "")
+    if only_if_locked and not held:
+        return []
 
     cleared: list[str] = []
     for lock in root.rglob("lock"):
         if not lock.is_file() or "/build" not in str(lock):
             continue
-        try:
-            with lock.open("rb") as fd:
-                fcntl.flock(fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                fcntl.flock(fd.fileno(), fcntl.LOCK_UN)
-            lock.unlink()
-            cleared.append(str(lock))
-        except (BlockingIOError, OSError):
-            continue                                     # a live build really owns it
+        # A PID file next to the baton, when a build wrote one, is authoritative.
+        pid_file = lock.with_name("lock.pid")
+        if pid_file.is_file():
+            try:
+                pid = int(pid_file.read_text().strip())
+                os.kill(pid, 0)                    # raises if the process is gone
+                continue                            # owner is alive: leave it alone
+            except (OSError, ValueError):
+                pass
+        lock.unlink(missing_ok=True)
+        cleared.append(str(lock))
     return cleared
 
 

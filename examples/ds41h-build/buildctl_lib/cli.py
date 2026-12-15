@@ -38,6 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--commit", default="")
     c.add_argument("--only", default="", help="run one phase (frontend|xgr|core|nd|ext|native_ext|moe|c1)")
     c.add_argument("--force-target", default="", help="comma-separated module names to rebuild")
+    c.add_argument("--wait", type=float, default=0,
+                   help="seconds to wait for a concurrent build in the same root (0 = fail fast)")
     c.add_argument("--force", action="store_true",
                    help="compile even when the no-op check says the outputs are current")
 
@@ -79,6 +81,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return table[a.cmd](p, a)
     except SystemExit as e:
+        # SystemExit carries either an int or a message; the message form is how a command reports
+        # a refusal, and int() on it would replace a clear error with a traceback.
+        if isinstance(e.code, str):
+            print(f"buildctl {a.cmd}: {e.code}", file=sys.stderr)
+            return 2
         if e.code not in (0, None):
             print(f"buildctl {a.cmd}: failed ({e.code})", file=sys.stderr)
         return int(e.code or 0)

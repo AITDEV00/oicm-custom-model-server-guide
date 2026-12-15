@@ -14,6 +14,8 @@ import sys
 import time
 from pathlib import Path
 
+from contextlib import contextmanager
+
 from . import config, cas as cas_mod
 
 PKG = config.PKG
@@ -202,14 +204,32 @@ def cmd_plan(p: config.Paths, args) -> int:
         if mod not in newest or (e.get("ts", "") >= newest[mod].get("ts", "")):
             newest[mod] = e
     entries = list(newest.values())
+    # A recorded descriptor describes the inputs *at the time it was recorded*. If the environment
+    # fingerprint moved -- a source edit, a flag change, a new builder image -- those descriptors no
+    # longer describe the tree in front of us and "clean" would be a guess. Say so instead.
+    state_p = p.root / "state" / "last-compile.json"
+    env_now = environment_fingerprint(p, wt)
+    env_rec = json.loads(state_p.read_text()).get("digest") if state_p.is_file() else ""
+    stale = env_now != env_rec
+    if stale:
+        print("inputs    CHANGED since the recorded descriptors -- every target is dirty in the"
+              " sense that its old descriptor no longer describes this tree:")
+        if state_p.is_file():
+            print("          " + _fingerprint_diff(json.loads(state_p.read_text()).get("parts", {}),
+                                                    digest_parts(p, wt)))
+        else:
+            print("          no previous compile record")
     hits = dirty = 0
     print(f"{'target':26s} {'state':6s} reason")
     for e in entries:
         key = cas_mod.key_of(e["descriptor"]) if e.get("descriptor") else e.get("key", "")
         art = c.lookup(key, e["module"], config.toolchain_identity(p)["arch"])
-        if art:
+        if art and not stale:
             hits += 1
             print(f"{e['module']:26s} clean  cas {key[:12]}")
+        elif art:
+            dirty += 1
+            print(f"{e['module']:26s} DIRTY  inputs changed since this key was recorded")
         else:
             dirty += 1
             print(f"{e['module']:26s} DIRTY  {e.get('reason', 'descriptor changed or artifact missing')}")
@@ -401,6 +421,45 @@ def record_compile(p: config.Paths, commit: str) -> None:
     tmp.replace(state_p)
 
 
+@contextmanager
+def workspace_lock(p: config.Paths, timeout: float = 0):
+    """Serialise `compile` per build root, and that is what makes baton cleanup sound.
+
+    PyTorch's build lock is a plain file created with O_CREAT|O_EXCL and polled with os.path.exists
+    -- it carries no owner. The only reliable way to know a leftover baton is orphaned is to know
+    that no other build can be running, which is exactly what this lock provides.
+    """
+    import fcntl
+
+    p.locks.mkdir(parents=True, exist_ok=True)
+    path = p.locks / "workspace.lock"
+    fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        if timeout:
+            deadline = time.time() + timeout
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.time() > deadline:
+                        raise SystemExit(f"compile: another build holds {path}; waited {timeout}s")
+                    time.sleep(1)
+        else:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SystemExit(
+                    f"compile: another build is running in {p.root} (lock {path}). "
+                    "Wait for it, or use a different DS41H_BUILD_ROOT.")
+        yield path
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def cmd_compile(p: config.Paths, args) -> int:
     p.ensure()
     commit = resolve_commit(p, args.commit)
@@ -409,6 +468,15 @@ def cmd_compile(p: config.Paths, args) -> int:
     if applied:
         print(f"compile: overlays applied {applied}")
     staged = stage_deps(p, wt)
+    lock_ctx = workspace_lock(p, float(getattr(args, "wait", 0) or 0))
+    lock_ctx.__enter__()
+    try:
+        return _compile_locked(p, args, commit, wt, staged)
+    finally:
+        lock_ctx.__exit__(None, None, None)
+
+
+def _compile_locked(p: config.Paths, args, commit: str, wt: Path, staged) -> int:
     phases = [args.only] if args.only else []
     phases_wanted = bool(phases) or bool(getattr(args, "force_target", ""))
     if not getattr(args, "force", False) and not phases_wanted:
@@ -436,6 +504,8 @@ def cmd_compile(p: config.Paths, args) -> int:
            "-e", "BUILDCTL_CAS=/cas", "-e", "BUILDCTL_LOG_DIR=/logs", "-e", "BUILDCTL_PKG=/buildctl",
            "-e", "PYTHONPATH=/buildctl", "-e", f"MAX_JOBS={args.jobs or 0}",
            "-e", f"BUILDCTL_BUILDER_ID={image_id('localhost/oicm/ds41h:builder-r12.1')}",
+           # Only we can be building here, so a baton found now is provably orphaned.
+           "-e", "BUILDCTL_WORKSPACE_LOCK=1",
            "-e", f"BUILDCTL_CPU_BUDGET={getattr(args, 'cpu_budget', 0) or 0}"]
     if args.force_target:
         env += ["-e", f"FORCE_TARGETS={args.force_target}"]
