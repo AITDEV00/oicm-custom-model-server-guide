@@ -50,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--tag", default="localhost/oicm/ds41h:r12.1-incremental")
 
     rc = sub.add_parser("receipt", help="show whether a receipt still matches the live image")
+    rc.add_argument("--tag", default="", help="only this image tag")
 
     ca = sub.add_parser("cache", help="cache statistics or garbage collection")
     ca.add_argument("action", choices=("stats", "gc"))

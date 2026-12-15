@@ -610,13 +610,24 @@ def cmd_verify(p: config.Paths, args) -> int:
 def cmd_receipt(p: config.Paths, args) -> int:
     """Show whether a receipt still applies to the current image."""
     receipts = sorted(p.receipts.glob("*.json")) if p.receipts.is_dir() else []
+    want = getattr(args, "tag", "") or ""
+    if want:
+        receipts = [r for r in receipts if json.loads(r.read_text()).get("tag") == want]
     if not receipts:
-        print("no receipts")
+        print("no receipts" + (f" for {want}" if want else ""))
         return 1
     for r in receipts[-5:]:
         d = json.loads(r.read_text())
         live = image_id(d["tag"])
         fresh = live == d["image_id"]
+        if fresh and d.get("policy") != VERIFY_POLICY:
+            fresh = False                      # verification policy changed: rerun verify
+        if fresh:
+            src = PKG.parent / "ds41h-podman-r12-cu130-amd64"
+            for name, want_hash in (d.get("verifier_sha256") or {}).items():
+                if cas_mod.sha256_file(src / name) != want_hash:
+                    fresh = False              # verifier changed: the verdict is not about this code
+                    break
         print(f"{d['tag']:44s} {d['verdict']:4s} receipt={d['image_id'][:12]} live={live[:12] or 'absent'} "
               f"{'current' if fresh else 'STALE'}")
     return 0
