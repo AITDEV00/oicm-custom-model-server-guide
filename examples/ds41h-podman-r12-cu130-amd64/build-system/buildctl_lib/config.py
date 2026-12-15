@@ -17,7 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PKG = HERE.parent                     # examples/ds41h-build
+PKG = HERE.parent                     # <example>/build-system (the buildctl backend)
+EXAMPLE = PKG.parent                  # the versioned ds41h example this backend serves
 
 # The runtime contract. DO NOT change: the image, the launchers and the loaders all agree on
 # these, and a compiled object placed anywhere else is invisible to the served process.

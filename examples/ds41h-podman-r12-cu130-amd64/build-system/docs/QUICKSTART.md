@@ -1,6 +1,7 @@
 # QUICKSTART
 
-Everything runs from `examples/ds41h-build/`. The build root defaults to `~/ds41h-build`
+Everything runs from `examples/ds41h-podman-r12-cu130-amd64/build-system/` (referenced as
+`$(DS41H_BUILDCTL)` by the shared examples Makefile). The build root defaults to `~/ds41h-build`
 (override with `DS41H_BUILD_ROOT`). Nothing here touches `/srv/podman` or any existing image.
 
 ## Once
@@ -71,7 +72,7 @@ image id, the verifier hashes, the profile hash and the policy version.
 
 ```bash
 ./buildctl cache stats
-./buildctl cache gc --dry-run
+./buildctl cache gc            # dry-run by default; --apply deletes
 ```
 
 Quarantined entries are kept under `cas/quarantine/` with a `.reason` file rather than deleted, so a

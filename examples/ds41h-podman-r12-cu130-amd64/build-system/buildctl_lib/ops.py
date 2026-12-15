@@ -171,7 +171,7 @@ def ensure_worktree(p: config.Paths, commit: str, log: Path | None = None) -> Pa
 
 def apply_overlays(worktree: Path) -> list[str]:
     """The R7 fix: upstream deleted moe_route.cu without removing its two loaders."""
-    src = PKG.parent / "ds41h-podman-r12-cu130-amd64" / "patches" / "moe-source" / "moe_route.cu"
+    src = config.EXAMPLE / "patches" / "moe-source" / "moe_route.cu"
     dst = worktree / "ds41h" / "kernels" / "moe_route.cu"
     applied = []
     if src.is_file() and not dst.is_file():
@@ -708,7 +708,7 @@ def stage_payload(p: config.Paths, commit: str) -> Path:
     _rsync(p.native_build, ctx / "rootfs/srv/ds41h/build/native")
     app = ctx / "rootfs/app"
     app.mkdir(parents=True, exist_ok=True)
-    bc = PKG.parent / "ds41h-podman-r12-cu130-amd64"
+    bc = config.EXAMPLE
     for name in ("startup.sh", "runtime.sh", "runtime_paths.py", "arg_normalizer.py", "engram_ensure.py",
                  "verify-loaders.py", "verify-artifacts.py", "artifact-manifest.py", "envparse.py",
                  "verify-moe-sources.py", "REQUIRED_ARTIFACTS.json"):
@@ -854,7 +854,7 @@ def exact_variant_spec(p: config.Paths, commit: str) -> list[dict]:
             continue
         spec.append({"name": e["module"], "path": e["path"]})
     # The six production MoE extensions: REQUIRED_ARTIFACTS.json pins their exact paths.
-    ra = json.loads((PKG.parent / "ds41h-podman-r12-cu130-amd64" / "REQUIRED_ARTIFACTS.json").read_text())
+    ra = json.loads((config.EXAMPLE / "REQUIRED_ARTIFACTS.json").read_text())
     for name, ent in ra["artifacts"].items():
         spec.append({"name": name, "path": ent["path"]})
     seen: set[str] = set()
@@ -918,7 +918,7 @@ def cmd_verify(p: config.Paths, args) -> int:
         print(f"verify: image {tag} does not exist", file=sys.stderr)
         return 2
     iid, dig = image_id(tag), image_digest(tag)
-    src = PKG.parent / "ds41h-podman-r12-cu130-amd64"
+    src = config.EXAMPLE
     verifiers = ["verify-artifacts.py", "artifact-manifest.py"]
     vhash = {v: cas_mod.sha256_file(src / v) for v in verifiers if (src / v).is_file()}
     profile = src / "runtime.sh"
@@ -1012,7 +1012,7 @@ def cmd_receipt(p: config.Paths, args) -> int:
         if fresh and d.get("policy") != VERIFY_POLICY:
             fresh = False                      # verification policy changed: rerun verify
         if fresh:
-            src = PKG.parent / "ds41h-podman-r12-cu130-amd64"
+            src = config.EXAMPLE
             for name, want_hash in (d.get("verifier_sha256") or {}).items():
                 if cas_mod.sha256_file(src / name) != want_hash:
                     fresh = False              # verifier changed: the verdict is not about this code
