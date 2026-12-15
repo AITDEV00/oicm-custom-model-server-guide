@@ -27,8 +27,7 @@ podman push --tls-verify=false registry.adeoaiengine.ecouncil.ae/openinnovationa
 #login to al ain cluster
 podman login --tls-verify=false registry.adeoaiengine.ecouncil.ae custom-images CustomImages123
 
-#login to abu dhabi cluster
-podman login --tls-verify=false harbor.ai.ecouncil.ae admin Harbor12345
+#login to abu dhabi cluster: DEPRECATED login removed 2026-12-15 (rotated credential, wrong registry host); ask the platform team for the current one
 
 
 # pushing vllm minimaxm3 to Abu Dhabi cluster
