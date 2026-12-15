@@ -118,8 +118,12 @@ SYMBOLS = {
     "c1mega_wide": "nrm",
     "c1d_main": "maps2",
     "c1d_lane": "maps2",
-    "kernel_capture_ext": "launch",
-    "triton_replay_ext": "launch",
+    # Torch builds extensions with -fvisibility=hidden, so a C++ helper is not an exported symbol:
+    # `nm -D` on these two shows only their module entry point, and it does so in the validated
+    # R12.1 image as well. The ABI assertion that is actually meaningful for a Python extension is
+    # that its PyInit_ entry point is present and correctly named.
+    "kernel_capture_ext": "PyInit_kernel_capture_ext",
+    "triton_replay_ext": "PyInit_triton_replay_ext",
 }
 
 
@@ -200,9 +204,12 @@ def arches(p: Path) -> list[str]:
 
 
 def symbols(p: Path) -> list[str]:
+    """Every exported symbol. Not truncated here: the ABI check searches this list, and a cap of
+    400 made any symbol sorting after the first 400 report as missing (a module with many template
+    instantiations has far more). Truncation belongs in the report, not in the lookup."""
     try:
         out = subprocess.run(["nm", "-D", "--defined-only", str(p)], capture_output=True, text=True, timeout=120).stdout
-        return sorted({line.split()[-1] for line in out.splitlines() if line.strip() and not line.startswith(" ")})[:400]
+        return sorted({line.split()[-1] for line in out.splitlines() if line.strip() and not line.startswith(" ")})
     except Exception:  # noqa: BLE001
         return []
 
@@ -271,6 +278,13 @@ def main(argv: list[str]) -> int:
             matches = [path] if path else []
         else:
             matches = sorted(glob.glob(str(root / pattern)))
+            if not matches:
+                # `build/...` lives under DS41H_HOME (/srv/ds41h/build/native), not under the repo
+                # root, so a single --root can never resolve both families. The runtime contract has
+                # always put the native build one level up; the verifier previously looked only in
+                # the repo and reported four present artifacts as MISSING.
+                alt = root.parent / pattern
+                matches = sorted(glob.glob(str(alt)))
         if not matches:
             row["state"] = "MISSING" if row["required"] else "absent"
             if row["required"]:

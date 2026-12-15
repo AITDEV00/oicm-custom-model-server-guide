@@ -1,0 +1,248 @@
+{
+  "schema": 2,
+  "engine_commit": "07878ab4a91a2cf3ee20c252b835f3ed6182f347",
+  "phases": [
+    {
+      "name": "frontend",
+      "cost": "s",
+      "inputs": [
+        "frontend_cxx/**",
+        "third_party/dl/* (pinned)"
+      ],
+      "outputs": [
+        "frontend_cxx/build/frontend_cxx"
+      ],
+      "skip_rule": "third-party stamp + CMake up-to-date"
+    },
+    {
+      "name": "xgr",
+      "cost": "s",
+      "inputs": [
+        "xgrammar-0.2.8/**",
+        "CXX"
+      ],
+      "outputs": [
+        "build/native/xgr/libxgrammar.a"
+      ],
+      "skip_rule": "source+compiler digest stamp"
+    },
+    {
+      "name": "core",
+      "cost": "m",
+      "inputs": [
+        "fpr/core/src/**",
+        "packages/nd/**"
+      ],
+      "outputs": [
+        "build/native/b2a/*.so",
+        "build/native/b2a_r9 -> b2a"
+      ],
+      "skip_rule": "ninja"
+    },
+    {
+      "name": "nd",
+      "cost": "s",
+      "inputs": [
+        "packages/nd/fpr/core/src/nd/**"
+      ],
+      "outputs": [
+        "packages/nd/fpr/core/src/nd/build*/*.so"
+      ],
+      "skip_rule": "ninja + CAS"
+    },
+    {
+      "name": "ext",
+      "cost": "m",
+      "targets": [
+        "mpf_pm_fused",
+        "mpf_pm_swiglu",
+        "agrs_comm",
+        "agrs_pm_rs",
+        "ds41h_sparse_decode",
+        "ds41h_candidates",
+        "eng_rowexp",
+        "eng_mhcf",
+        "sp_mhc",
+        "sp_comm",
+        "route2_ext",
+        "moe_raw_ext",
+        "w8a16_ext",
+        "w8a16_ext_w8_ntmin32",
+        "attn_dense",
+        "attn_seq_ext",
+        "w8dq_ext",
+        "w8dq2_ext_ns4",
+        "head_comm",
+        "head_mhc",
+        "head_mhc2",
+        "head_dense",
+        "head_moe_raw",
+        "head_route2",
+        "head_drafter_v4",
+        "ropeq64_ext",
+        "tail_gather",
+        "idx2f_topk",
+        "idx2f_topk4",
+        "idx2f_tab",
+        "idx2f_pf4",
+        "idx2f_fcand8",
+        "idx2f_cand",
+        "engram_phys_ext",
+        "engram_w8a16_ext",
+        "d13tail_ext",
+        "c1idx_host_ext",
+        "kernel_capture_ext",
+        "triton_replay_ext",
+        "moe_x2",
+        "ds41h_phys_comm",
+        "ds41h_phys_mhc_default",
+        "ds41h_phys_mhcf_default"
+      ],
+      "sharded": true,
+      "outputs": [
+        "fpr/**/build*/*.so",
+        "fpr/build/torch_extensions/*/*.so"
+      ],
+      "skip_rule": "CAS key, then ninja"
+    },
+    {
+      "name": "native_ext",
+      "cost": "m",
+      "targets": [
+        "w8a16",
+        "w8a16_default",
+        "ropeq64",
+        "fp8_linear",
+        "eng_comm_c1",
+        "agrs_pmws",
+        "d13tail",
+        "mixed_head",
+        "idx2f_topk4",
+        "w8dq",
+        "w8dq2",
+        "eng_d13s",
+        "hsdt_rtag",
+        "hsdt_xg",
+        "hsdt_dtail",
+        "hsdt_ctx3",
+        "c1d",
+        "c1d_base",
+        "c1d3",
+        "c1mega",
+        "c1idx_host",
+        "d13_cxx",
+        "mixed_cxx_head2",
+        "kernel_capture",
+        "triton_replay",
+        "engram",
+        "engram_w8a16",
+        "head_comm",
+        "head_drafter_v4",
+        "pm_fused",
+        "pm_swiglu",
+        "pagecopy",
+        "idx2f_cand",
+        "idx2f_tab",
+        "p1k",
+        "tail_gather",
+        "agrs_commc",
+        "agrs_pmws_c",
+        "dg_cabi",
+        "gatherk",
+        "v4_cabi",
+        "mixed_cxx_driver"
+      ],
+      "sharded": true,
+      "excluded": {
+        "c1d": "stale source path, absent from the validated image",
+        "c1d_base": "same"
+      },
+      "outputs": [
+        "fpr/**/build*/*.so"
+      ],
+      "skip_rule": "CAS key, then ninja"
+    },
+    {
+      "name": "moe",
+      "cost": "s",
+      "targets": [
+        "mpf_pm_fused",
+        "mpf_pm_swiglu",
+        "agrs_pm_rs",
+        "agrs_pm_rs_ws",
+        "agrs_pmws_c",
+        "eng_ds41h_moe"
+      ],
+      "outputs": [
+        "fpr/kernels/moe_prefill/build/*",
+        "fpr/kernels/agrs/build/*",
+        "fpr/engine/build/eng_ds41h_moe/*"
+      ],
+      "skip_rule": "CAS key"
+    },
+    {
+      "name": "c1",
+      "cost": "m",
+      "targets": [
+        "c1mega_narrow",
+        "c1mega_wide",
+        "c1d_main",
+        "c1d_lane"
+      ],
+      "outputs": [
+        "fpr/kernels/c1mega/srv8m/build*/*.so",
+        "fpr/kernels/hsdtail/build/*/*.so",
+        "fpr/build/c1_artifacts.json"
+      ],
+      "skip_rule": "CAS key",
+      "derived_from_switches": [
+        "C1M_SRC",
+        "C1M_WIDE_SRC",
+        "ENG_HSDT",
+        "HSDT_LANE_C1D"
+      ]
+    }
+  ],
+  "artifact_dependencies": [
+    {
+      "from": "core",
+      "to": [
+        "ext",
+        "native_ext",
+        "moe",
+        "c1"
+      ],
+      "why": "every loader imports fpr_kvtables from b2a_r9"
+    },
+    {
+      "from": "frontend",
+      "to": [
+        "core"
+      ],
+      "why": "core links libzmq from third_party/install"
+    },
+    {
+      "from": "xgr",
+      "to": [
+        "core"
+      ],
+      "why": "fpr_core2b links libxgrammar.a"
+    }
+  ],
+  "key_inputs": [
+    "source contents",
+    "include closure (excluding build outputs)",
+    "compiler flags",
+    "module identity",
+    "build_directory (relative)",
+    "builder image id",
+    "nvcc/ptxas/torch/python/gcc/ninja versions",
+    "CUDA arch",
+    "native API version"
+  ],
+  "notes": [
+    "The engine commit is provenance, never a key: a logging-only commit does not invalidate a kernel.",
+    "Build outputs are excluded from the include closure so a key is reproducible from an empty worktree.",
+    "Phases may be run individually; `main` runs them in this order and stops at the first failure."
+  ]
+}

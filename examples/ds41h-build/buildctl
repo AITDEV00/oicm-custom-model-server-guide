@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# buildctl -- one front door for compiling, packaging and verifying the DS41H R12.1 image.
+# Everything real lives in buildctl_lib/; this wrapper only fixes sys.path.
+set -euo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+exec "${PYTHON:-python3}" -c 'import sys; sys.path.insert(0, sys.argv[1]); from buildctl_lib.cli import main; raise SystemExit(main(sys.argv[2:]))' "$HERE" "$@"

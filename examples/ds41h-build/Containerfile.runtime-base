@@ -1,0 +1,36 @@
+# Immutable dependency base: OS + CUDA runtime + the pinned Python environment.
+#
+# Built ONCE per dependency lock, then never rebuilt for a source change. It carries no engine
+# source and no compiled artifact -- those are the payload (Containerfile.app), so a kernel edit
+# cannot invalidate 8.6 GB of venv.
+#
+# `bootstrap` derives it from the validated R12.1 image, which already contains exactly this
+# dependency state and has been verified on the reference machine. Set BASE_IMAGE to rebuild it
+# from the original Dockerfile steps instead (see MIGRATION.md, "from scratch").
+ARG BASE_IMAGE=localhost/oicm/ds41h:r12.1-cu130-amd64
+FROM ${BASE_IMAGE}
+
+# Remove everything that is payload. What stays: /usr, /opt, /app, /srv/ds41h/venv, /home/runner,
+# plus /srv/ds41h/deps: the checksum-pinned third-party sources the frontend build needs
+# (frontend_cxx/third_party/dl) and their already-built static libs. They are dependency state,
+# not payload -- a kernel edit must never re-download or re-compile zeromq.
+# ROOT is needed only here: the parent image ends as uid 10000 and the files being removed are
+# root-owned. USER is restored immediately, so the delivered base has the production user.
+USER root
+RUN set -eux; \
+    rm -rf /srv/ds41h/deps; \
+    mkdir -p /srv/ds41h/deps/frontend_cxx/third_party; \
+    cp -a /srv/ds41h/ds41h/frontend_cxx/third_party/dl \
+          /srv/ds41h/ds41h/frontend_cxx/third_party/install \
+          /srv/ds41h/deps/frontend_cxx/third_party/ 2>/dev/null || \
+        cp -a /srv/ds41h/ds41h/frontend_cxx/third_party/dl /srv/ds41h/deps/frontend_cxx/third_party/; \
+    rm -rf /srv/ds41h/ds41h /srv/ds41h/build /srv/ds41h/logs /tmp/ds41h /tmp/ds41h-run; \
+    mkdir -p /srv/ds41h/ds41h; \
+    test -x /srv/ds41h/venv/bin/python; \
+    /srv/ds41h/venv/bin/python -c 'import torch, vllm; print(torch.__version__, vllm.__version__)'; \
+    echo "runtime-base: dependency environment only (no engine source, no artifacts)"
+USER 10000
+
+LABEL ai.ds41h.role="runtime-base" \
+      ai.ds41h.parent-image="${BASE_IMAGE}" \
+      ai.ds41h.payload="none"

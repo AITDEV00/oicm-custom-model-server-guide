@@ -1,0 +1,57 @@
+{
+  "_comment": "Everything a compiled artifact depends on that is NOT engine source. Referenced by buildctl_lib.config.toolchain_key(). Values verified from the image that built r12.1-cu130-amd64 (id 1d6caa36329d) and from the Dockerfile that produced it. Do not upgrade anything in this task.",
+  "base_image": {
+    "ref": "docker.io/nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04",
+    "digest": "sha256:a85c9f5af049f0ab679c1669ae6fa8393022886739af7361e85bb96878e8cdd4",
+    "note": "FROM line of examples/ds41h-podman-r12-cu130-amd64/Dockerfile; unchanged across every R12.1 build"
+  },
+  "versions": {
+    "cuda": "13.0.3",
+    "python": "3.12.15",
+    "torch": "2.13.0+cu130",
+    "vllm": "0.32.0",
+    "gcc": "13.3.0-6ubuntu2~24.04.2",
+    "cmake": "3.28.3",
+    "ninja": "1.11.1",
+    "ccache": "4.9.1",
+    "uv": "0.13.13",
+    "flashinfer": "0.7.0.post1",
+    "note": "probed inside localhost/oicm/ds41h:r12.1-cu130-amd64; 'version pins: OK' in the venv stage of every build"
+  },
+  "packages": {
+    "source": "examples/ds41h-podman-r12-cu130-amd64/Dockerfile steps 17-27",
+    "lock_method": "the venv stage installs from a pinned requirement set with `uv pip install --no-deps`; the installer's own resolution log is the lock. Capturing a full transitive lock file is a follow-up (see MIGRATION.md) and is not needed for rebuild correctness because the venv is an immutable image layer.",
+    "extra_installs": [
+      "flashinfer-cubin==0.7.0.post1 (removed again: Blackwell-only AOT payload, no sm_90a)"
+    ]
+  },
+  "build": {
+    "cuda_arch": "9.0a",
+    "torch_cuda_arch_list": "9.0a",
+    "native_api": 328,
+    "native_api_source": "fpr/core/src/core2b/nd_api.h FPR_ND_API_VERSION (both copies), verified equal in the r12.1 image",
+    "cxx_std": [
+      "c++17",
+      "c++20"
+    ],
+    "no_gpu": true,
+    "notes": [
+      "the builder runs with CUDA_VISIBLE_DEVICES= (empty) so torch cannot see a device",
+      "libcuda.so.1 exists only in /usr/local/cuda/compat on a GPU-less host; that path must be on LD_LIBRARY_PATH for import-time loads",
+      "arch list must be pinned explicitly: without it torch raises IndexError in _get_cuda_arch_flags (see NATIVE_BUILD_FAILURES.md)"
+    ]
+  },
+  "third_party": {
+    "note": "Checksum-pinned vendored sources the frontend links against. Downloaded by the Dockerfile and verified there; here they are extracted once from the validated R12.1 image into <build-root>/srv/ds41h/deps and staged into every worktree, so a source change never re-downloads or rebuilds them (network-free builds).",
+    "stage_from": "/srv/ds41h/deps/frontend_cxx/third_party",
+    "install_into": "frontend_cxx/third_party",
+    "files": {
+      "dl/zeromq-4.3.5.tar.gz": "6653ef5910f17954861fe72332e68b03ca6e4d9c7160eb3a8de5a5a913bfab43",
+      "dl/onig-6.9.10.tar.gz": "2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05",
+      "dl/libjpeg-turbo-3.2.0.tar.gz": "6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e",
+      "dl/simdjson.h": "d930dbc24ecba8fb7fcba534e1932375964bb2fab82a396d3b810b42968c1863",
+      "dl/simdjson.cpp": "17a1e9b70a8cc0a5be3b3e95ddb26838bcebdc8bb6cb93980a9628b065cbaf72"
+    },
+    "also_installed": "third_party/install (the static libs built from these sources; staged as-is and reused)"
+  }
+}

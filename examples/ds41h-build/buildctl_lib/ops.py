@@ -1,0 +1,673 @@
+"""Host-side orchestration: compile in the builder, assemble from the CAS payload, verify the image.
+
+Every command is safe to re-run: `compile` skips unchanged targets through the CAS, `package`
+reuses an identical payload, and `verify` is independent of both.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import config, cas as cas_mod
+
+PKG = config.PKG
+
+
+# --------------------------------------------------------------------------- helpers
+def run(cmd: list[str], *, log: Path | None = None, env: dict[str, str] | None = None,
+        cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
+    """Run a command, capturing output. Never hides an exit status behind a pipe."""
+    log = log or (config.build_root() / "logs" / "buildctl.log")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    with log.open("a") as f:
+        f.write(f"\n$ {' '.join(cmd)}\n")
+        f.flush()
+        p = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=str(cwd) if cwd else None)
+    if check and p.returncode != 0:
+        print(f"buildctl: command failed (rc={p.returncode}): {' '.join(cmd)}  -- see {log}", file=sys.stderr)
+        raise SystemExit(1)
+    p.elapsed = round(time.time() - t0, 1)  # type: ignore[attr-defined]
+    return p
+
+
+def podman(*args: str, **kw) -> subprocess.CompletedProcess:
+    return run(["podman", *args], **kw)
+
+
+def image_exists(ref: str) -> bool:
+    p = subprocess.run(["podman", "image", "exists", ref], capture_output=True)
+    return p.returncode == 0
+
+
+def image_id(ref: str) -> str:
+    p = subprocess.run(["podman", "image", "inspect", "--format", "{{.Id}}", ref], capture_output=True, text=True)
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def image_digest(ref: str) -> str:
+    p = subprocess.run(["podman", "image", "inspect", "--format", "{{.Digest}}", ref], capture_output=True, text=True)
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+# --------------------------------------------------------------------------- doctor
+def cmd_doctor(p: config.Paths, args) -> int:
+    prof = config.resolve_profile(p)
+    rows = []
+    ok = True
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal ok
+        rows.append((name, cond, detail))
+        ok = ok and cond
+
+    check("build root exists", p.root.exists() or True, str(p.root))
+    check("engine repo", (p.engine_repo / ".git").exists(), str(p.engine_repo))
+    check("wrapper repo", (p.wrapper_repo / "examples").is_dir(), str(p.wrapper_repo))
+    rc = subprocess.run(["podman", "info"], capture_output=True)
+    check("podman usable", rc.returncode == 0, "podman info")
+    check("runtime base image", image_exists(f"localhost/oicm/ds41h:runtime-base-r12.1"),
+          "buildctl bootstrap")
+    check("validated parent image", image_exists("localhost/oicm/ds41h:r12.1-cu130-amd64"),
+          "bootstrapped from this")
+    check("profile NATIVE_SW switches", len(prof.native_sw) > 100, f"{len(prof.native_sw)} switches")
+    check("profile FPR_FLAGS switches", len(prof.fpr_flags) > 50, f"{len(prof.fpr_flags)} switches")
+    check("ENG_AGRS_WS resolved", prof.get("ENG_AGRS_WS") == "2", prof.get("ENG_AGRS_WS"))
+    free = shutil.disk_usage(p.root if p.root.exists() else Path.home()).free / 2**30
+    check("free disk >= 40 GiB", free >= 40, f"{free:.0f} GiB")
+    c = cas_mod.Cas(p.cas, p.locks)
+    st = c.stats()
+    print(f"{'check':34s} {'ok':3s} detail")
+    for name, cond, detail in rows:
+        print(f"{name:34s} {'yes' if cond else 'NO ':3s} {detail}")
+    print(f"{'cas':34s} {'':3s} {st['entries']} entries, {st['bytes'] / 2**20:.0f} MiB")
+    print(f"{'ccache dir':34s} {'':3s} {p.ccache}")
+    return 0 if ok else 1
+
+
+# --------------------------------------------------------------------------- bootstrap
+def cmd_bootstrap(p: config.Paths, args) -> int:
+    """Idempotent: build the immutable runtime base once, seed the build root."""
+    p.ensure()
+    (p.source).mkdir(parents=True, exist_ok=True)
+    (p.native_build).mkdir(parents=True, exist_ok=True)
+    base = "localhost/oicm/ds41h:runtime-base-r12.1"
+    parent = args.parent_image or "localhost/oicm/ds41h:r12.1-cu130-amd64"
+    if image_exists(base) and not args.force:
+        print(f"bootstrap: {base} already present ({image_id(base)[:12]})")
+    else:
+        if not image_exists(parent):
+            print(f"bootstrap: parent image {parent} is missing; pull or build it first", file=sys.stderr)
+            return 2
+        print(f"bootstrap: building {base} from {parent}")
+        log = p.logs / "bootstrap.log"
+        podman("build", "-f", str(PKG / "Containerfile.runtime-base"),
+               "--build-arg", f"BASE_IMAGE={parent}", "-t", base, str(PKG), log=log)
+        print(f"bootstrap: {base} = {image_id(base)}")
+
+    # The builder is the same image: identical runtime ABI by construction, plus build tools that
+    # the CUDA devel base already provides (nvcc, gcc-13, cmake, ninja, ccache).
+    builder = "localhost/oicm/ds41h:builder-r12.1"
+    if not image_exists(builder) or args.force:
+        podman("tag", base, builder)
+    print(f"bootstrap: builder = {builder} ({image_id(builder)[:12]})")
+    (p.logs).mkdir(parents=True, exist_ok=True)
+    (p.cas / "locks").mkdir(parents=True, exist_ok=True)
+    (p.ccache).mkdir(parents=True, exist_ok=True)
+    # Pinned third-party sources: part of the dependency image, extracted once into the build root.
+    # Frontend sources are not in git (the Dockerfile downloaded and checksummed them), so this is
+    # what makes `compile` network-free.
+    dl = p.deps / "frontend_cxx/third_party/dl"
+    if args.force or not dl.is_dir():
+        p.deps.mkdir(parents=True, exist_ok=True)
+        podman("run", "--rm", "--user", "0", "--entrypoint", "/bin/bash",
+               "-v", f"{p.srv}:/out:z", base, "-c",
+               "set -e; mkdir -p /out/ds41h/deps; cp -a /srv/ds41h/deps/. /out/ds41h/deps/",
+               log=p.logs / "bootstrap.log")
+    _verify_deps(p)
+    print(f"bootstrap: build root {p.root}")
+    return 0
+
+
+def _verify_deps(p: config.Paths) -> None:
+    lock = json.loads((config.PKG / "lock/dependencies.lock.json").read_text())
+    tp = lock["third_party"]
+    root = p.deps / "frontend_cxx/third_party"
+    bad = []
+    for rel, want in tp["files"].items():
+        f = root / rel
+        if not f.is_file():
+            bad.append(f"{rel}: missing")
+        elif hashlib.sha256(f.read_bytes()).hexdigest() != want:
+            bad.append(f"{rel}: checksum")
+    if bad:
+        raise SystemExit("bootstrap: dependency image is not the pinned one: " + "; ".join(bad))
+    print(f"bootstrap: third_party pinned and verified ({len(tp['files'])} files)")
+
+
+# --------------------------------------------------------------------------- source
+def ensure_worktree(p: config.Paths, commit: str, log: Path | None = None) -> Path:
+    """A detached worktree of the engine fork at `commit`, with the restored moe_route.cu overlay."""
+    dest = p.worktrees / commit[:12]
+    if (dest / ".git").exists():
+        head = subprocess.run(["git", "-C", str(dest), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        if head == commit:
+            return dest
+        subprocess.run(["git", "-C", str(dest), "checkout", "-q", commit], check=True)
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "-C", str(p.engine_repo), "worktree", "add", "--detach", str(dest), commit],
+                   check=True, capture_output=True, text=True)
+    return dest
+
+
+def apply_overlays(worktree: Path) -> list[str]:
+    """The R7 fix: upstream deleted moe_route.cu without removing its two loaders."""
+    src = PKG.parent / "ds41h-podman-r12-cu130-amd64" / "patches" / "moe-source" / "moe_route.cu"
+    dst = worktree / "ds41h" / "kernels" / "moe_route.cu"
+    applied = []
+    if src.is_file() and not dst.is_file():
+        shutil.copy2(src, dst)
+        applied.append(str(dst))
+    return applied
+
+
+def cmd_plan(p: config.Paths, args) -> int:
+    """Why each target is dirty or clean, without compiling anything."""
+    commit = args.commit or subprocess.run(["git", "-C", str(p.engine_repo), "rev-parse", "HEAD"],
+                                           capture_output=True, text=True).stdout.strip()
+    wt = ensure_worktree(p, commit)
+    prof = config.resolve_profile(p)
+    reg = p.registry / f"{commit[:12]}.json"
+    c = cas_mod.Cas(p.cas, p.locks)
+    print(f"commit   {commit}")
+    print(f"worktree {wt}")
+    print(f"profile  ENG_PM_FUSED={prof.get('ENG_PM_FUSED', '1')} ENG_AGRS_WS={prof.get('ENG_AGRS_WS')} "
+          f"C1M_SRC={prof.get('C1M_SRC')} C1M_WIDE_SRC={prof.get('C1M_WIDE_SRC')}")
+    if not reg.is_file():
+        print("registry: none recorded yet -- run `buildctl compile` (first run discovers the targets)")
+        return 0
+    raw = json.loads(reg.read_text())
+    # One row per module: several phases can log the same module (a rebuild plus a later check),
+    # and only the newest record describes the artifact that is on disk now.
+    newest: dict[str, dict] = {}
+    for e in raw:
+        mod = e.get("module", "?")
+        if mod not in newest or (e.get("ts", "") >= newest[mod].get("ts", "")):
+            newest[mod] = e
+    entries = list(newest.values())
+    hits = dirty = 0
+    print(f"{'target':26s} {'state':6s} reason")
+    for e in entries:
+        key = cas_mod.key_of(e["descriptor"]) if e.get("descriptor") else e.get("key", "")
+        art = c.lookup(key, e["module"], config.toolchain_identity(p)["arch"])
+        if art:
+            hits += 1
+            print(f"{e['module']:26s} clean  cas {key[:12]}")
+        else:
+            dirty += 1
+            print(f"{e['module']:26s} DIRTY  {e.get('reason', 'descriptor changed or artifact missing')}")
+    print(f"\n{dirty} dirty, {hits} clean of {len(entries)}")
+    return 0
+
+
+# --------------------------------------------------------------------------- compile
+def stage_deps(p: config.Paths, wt: Path) -> list[str]:
+    """Install the pinned third-party sources into the worktree.
+
+    frontend_cxx/third_party/build.sh untars zmq/onig/libjpeg-turbo and prebuilt simdjson into
+    third_party/install, and it reads them from third_party/dl by exact filename. Those tarballs are
+    not in git: the Dockerfile downloaded and checksummed them. Here they come from the dependency
+    image, are verified against lock/dependencies.lock.json, and are staged before compiling, so a
+    build never reaches the network and never rebuilds them.
+    """
+    lock = json.loads((config.PKG / "lock/dependencies.lock.json").read_text())
+    tp = lock["third_party"]
+    src, dst = p.deps / "frontend_cxx/third_party", wt / tp["install_into"]
+    missing = [rel for rel in tp["files"] if not (dst / rel).is_file()]
+    if not src.is_dir():
+        raise SystemExit(f"deps: {src} is missing; run `buildctl bootstrap` (it extracts them from the base image)")
+    if missing:
+        dst.mkdir(parents=True, exist_ok=True)
+        for sub in ("dl", "install"):
+            if (src / sub).is_dir():
+                run(["rsync", "-a", f"{src}/{sub}/", f"{dst}/{sub}/"],
+                    log=p.logs / "rsync.log")
+        missing = [rel for rel in tp["files"] if not (dst / rel).is_file()]
+        if missing:
+            raise SystemExit(f"deps: still missing after staging: {missing[:5]}")
+    bad = []
+    for rel, want in tp["files"].items():
+        f = dst / rel
+        if f.is_file():
+            got = hashlib.sha256(f.read_bytes()).hexdigest()
+            if got != want:
+                bad.append(f"{rel}: {got[:16]} != {want[:16]}")
+    if bad:
+        raise SystemExit("deps: checksum mismatch (dependency drift, not a source change): " + "; ".join(bad))
+    return sorted(tp["files"])
+
+
+def resolve_commit(p: config.Paths, ref: str | None) -> str:
+    """Full 40-character SHA for any spelling of a revision.
+
+    A short SHA is a different string from the full one, and it names the same worktree. Comparing
+    them literally made the no-op check report "commit changed" for an unchanged tree.
+    """
+    want = ref or "HEAD"
+    out = subprocess.run(["git", "-C", str(p.engine_repo), "rev-parse", "--verify", f"{want}^{{commit}}"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        raise SystemExit(f"compile: cannot resolve revision {want!r} in {p.engine_repo}")
+    return out.stdout.strip()
+
+
+# --------------------------------------------------------------------------- no-op fast path
+OUTPUT_GLOBS = [
+    "fpr/build/torch_extensions/*/*.so",
+    "fpr/kernels/*/build*/*.so",
+    "fpr/kernels/*/build*/*/*.so",
+    "fpr/engine/build*/*.so",
+    "fpr/docs/**/*.so",
+    "packages/nd/fpr/core/src/nd/build*/*.so",
+    "frontend_cxx/build/frontend_cxx",
+    ".torch_ext/**/*.so",
+]
+NATIVE_GLOBS = ["*.so", "xgr/libxgrammar.a"]
+
+
+def _tree_digest(wt: Path) -> str:
+    """Digest of every input that can change a compiled artifact: sources plus the profile.
+
+    Build trees and caches are excluded by construction -- they are outputs. The profile files are
+    included because they carry the compile flags, so a switch change is a real input change.
+    """
+    import hashlib
+
+    h = hashlib.sha256()
+    skip = ("build", "__pycache__", ".git")
+    for f in sorted(wt.rglob("*")):
+        rel = f.relative_to(wt)
+        if any(part in skip or part.startswith("build_") or part.startswith("build")
+               for part in rel.parts[:-1]):
+            continue
+        if not f.is_file() or f.is_symlink():
+            continue
+        if f.name.endswith((".pyc", ".o", ".so", ".a")):
+            continue
+        h.update(str(rel).encode())
+        h.update(f.read_bytes())
+    for name in ("deploy/h200/native.env",):
+        pf = wt / name
+        if pf.is_file():
+            h.update(pf.read_bytes())
+    return h.hexdigest()
+
+
+def _outputs_state(p: config.Paths, wt: Path) -> tuple[list[str], dict[str, list[int]]]:
+    """(required outputs, {path: [size, mtime_ns]}) for everything the runtime loads."""
+    out: dict[str, list[int]] = {}
+    for pattern in OUTPUT_GLOBS:
+        for f in wt.glob(pattern):
+            if f.is_file():
+                st = f.stat()
+                out[str(f)] = [st.st_size, st.st_mtime_ns]
+    for pattern in NATIVE_GLOBS:
+        for f in p.native_build.glob(pattern):
+            if f.is_file():
+                st = f.stat()
+                out[str(f)] = [st.st_size, st.st_mtime_ns]
+    return sorted(out), out
+
+
+def noop_check(p: config.Paths, commit: str) -> tuple[bool, str]:
+    """True when the previous successful compile of this exact input state is still on disk."""
+    state_p = p.root / "state" / "last-compile.json"
+    if not state_p.is_file():
+        return False, "no previous compile record"
+    try:
+        state = json.loads(state_p.read_text())
+    except Exception:  # noqa: BLE001
+        return False, "unreadable compile record"
+    if state.get("commit") != commit:
+        return False, f"commit changed ({state.get('commit', '?')[:12]} -> {commit[:12]})"
+    wt = p.worktrees / commit[:12]
+    if not (wt / ".git").exists():
+        return False, "worktree missing"
+    digest = _tree_digest(wt)
+    if digest != state.get("digest"):
+        return False, "sources or profile changed"
+    missing = [f for f, meta in state.get("outputs", {}).items() if not Path(f).is_file()]
+    if missing:
+        return False, f"{len(missing)} output(s) deleted (e.g. {Path(missing[0]).name})"
+    changed = [f for f, meta in state.get("outputs", {}).items()
+               if [Path(f).stat().st_size, Path(f).stat().st_mtime_ns] != meta]
+    if changed:
+        return False, f"{len(changed)} output(s) modified since the last compile"
+    return True, f"inputs and {len(state.get('outputs', {}))} outputs unchanged"
+
+
+def record_compile(p: config.Paths, commit: str) -> None:
+    wt = p.worktrees / commit[:12]
+    _, outputs = _outputs_state(p, wt)
+    state_p = p.root / "state" / "last-compile.json"
+    state_p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = state_p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"commit": commit, "digest": _tree_digest(wt), "outputs": outputs,
+                               "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, indent=2))
+    tmp.replace(state_p)
+
+
+def cmd_compile(p: config.Paths, args) -> int:
+    p.ensure()
+    commit = resolve_commit(p, args.commit)
+    wt = ensure_worktree(p, commit)
+    applied = apply_overlays(wt)
+    if applied:
+        print(f"compile: overlays applied {applied}")
+    staged = stage_deps(p, wt)
+    phases = [args.only] if args.only else []
+    phases_wanted = bool(phases) or bool(getattr(args, "force_target", ""))
+    if not getattr(args, "force", False) and not phases_wanted:
+        ok, why = noop_check(p, commit)
+        if ok:
+            print(f"compile: up to date -- {why}; no compiler invocation, no container started")
+            return 0
+        print(f"compile: rebuild needed -- {why}")
+
+    # The builder sees the worktree at the runtime path; /srv/ds41h/venv comes from the image.
+    mounts = [
+        "-v", f"{wt}:/srv/ds41h/ds41h:z",
+        "-v", f"{p.native_build}:/srv/ds41h/build/native:z",
+        "-v", f"{p.cas}:/cas:z",
+        "-v", f"{p.logs}:/logs:z",
+        "-v", f"{p.ccache}:/ccache:z",
+        "-v", f"{PKG}:/buildctl:ro,z",
+    ]
+    # PYTHONPATH=/buildctl makes the read-only package mount importable as buildctl_lib.
+    # LD_LIBRARY_PATH must be set at process start: glibc caches it, so exporting it from inside the
+    # driver is too late for any dlopen. On a GPU-less host the only libcuda.so.1 is the stub in
+    # /usr/local/cuda/compat, and importing a built extension needs it.
+    env = ["-e", "LD_LIBRARY_PATH=/usr/local/cuda/compat:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:"
+                 "/usr/local/cuda/lib64",
+           "-e", "BUILDCTL_CAS=/cas", "-e", "BUILDCTL_LOG_DIR=/logs", "-e", "BUILDCTL_PKG=/buildctl",
+           "-e", "PYTHONPATH=/buildctl", "-e", f"MAX_JOBS={args.jobs or 0}",
+           "-e", f"BUILDCTL_BUILDER_ID={image_id('localhost/oicm/ds41h:builder-r12.1')}",
+           "-e", f"BUILDCTL_CPU_BUDGET={getattr(args, 'cpu_budget', 0) or 0}"]
+    if args.force_target:
+        env += ["-e", f"FORCE_TARGETS={args.force_target}"]
+    phases = [args.only] if args.only else []
+    # --entrypoint: the image's ENTRYPOINT is /app/startup.sh (the serving launcher); the compile
+    # container must run this driver instead, or it would try to start a model server.
+    # --user 0: in rootless podman container-root maps to the invoking host user, so the mounted
+    # build root, CAS and logs are writable without a recursive chown of the 18 GB image (which
+    # `--userns=keep-id` performs at container start and which stalls for hours).
+    cmd = ["podman", "run", "--rm", "--user", "0",
+           "--entrypoint", "/srv/ds41h/venv/bin/python"] + mounts + env + [
+        "localhost/oicm/ds41h:builder-r12.1",
+        "-m", "buildctl_lib.compile_in", *phases]
+    print(f"compile: {commit[:12]} phases={phases or 'all'} "
+          f"cpu_budget={getattr(args, 'cpu_budget', 0) or 'auto'} "
+          f"deps={len(staged)} pinned files")
+    res = run(cmd, log=p.logs / f"compile-{commit[:12]}.log", check=False)
+    summary_p = p.logs / "compile-summary.json"
+    if summary_p.is_file():
+        s = json.loads(summary_p.read_text())
+        for ph in s.get("phases", []):
+            print(f"  {ph['phase']:12s} rc={ph['rc']} {ph.get('seconds')}s {ph.get('log','')}")
+        print(f"  shim: {s.get('shim')}")
+        # record the registry for `plan`/`package`
+        recs = [json.loads(l) for l in (p.logs / "cas.jsonl").read_text().splitlines() if l.strip()] \
+            if (p.logs / "cas.jsonl").is_file() else []
+        if recs:
+            (p.registry / f"{commit[:12]}.json").write_text(json.dumps(recs, indent=2))
+        if res.returncode == 0 and not phases:
+            record_compile(p, commit)
+    return res.returncode
+
+
+# --------------------------------------------------------------------------- package
+EXCLUDES = ["*.o", "*.obj", "*.ninja", ".ninja_deps", ".ninja_log", "__pycache__/", "*.pyc", "*.ptx",
+            ".git/", "*.log", "*.safetensors", "*.bin", "third_party/dl/"]
+
+
+def _rsync(src: Path, dst: Path, extra: list[str] | None = None) -> None:
+    dst.mkdir(parents=True, exist_ok=True)
+    cmd = ["rsync", "-a", "--delete"]
+    for e in EXCLUDES + (extra or []):
+        cmd += ["--exclude", e]
+    cmd += [str(src) + "/", str(dst) + "/"]
+    run(cmd, log=config.build_root() / "logs" / "rsync.log")
+
+
+def stage_payload(p: config.Paths, commit: str) -> Path:
+    ctx = p.payload / f"ctx-{commit[:12]}"
+    shutil.rmtree(ctx, ignore_errors=True)
+    wt = p.worktrees / commit[:12]
+    _rsync(wt, ctx / "rootfs/srv/ds41h/ds41h")
+    _rsync(p.native_build, ctx / "rootfs/srv/ds41h/build/native")
+    app = ctx / "rootfs/app"
+    app.mkdir(parents=True, exist_ok=True)
+    bc = PKG.parent / "ds41h-podman-r12-cu130-amd64"
+    for name in ("startup.sh", "runtime.sh", "runtime_paths.py", "arg_normalizer.py", "engram_ensure.py",
+                 "verify-loaders.py", "verify-artifacts.py", "artifact-manifest.py", "envparse.py",
+                 "verify-moe-sources.py", "REQUIRED_ARTIFACTS.json"):
+        f = bc / name
+        if f.is_file():
+            shutil.copy2(f, app / name)
+    # payload manifest: every file with size+sha256, so the image can be checked without the CAS
+    entries = []
+    for f in sorted(ctx.rglob("*")):
+        if f.is_file():
+            entries.append({"path": str(f.relative_to(ctx)), "bytes": f.stat().st_size,
+                            "sha256": cas_mod.sha256_file(f)})
+    manifest = {"commit": commit, "toolchain": config.toolchain_identity(p),
+                "files": entries, "count": len(entries),
+                "bytes": sum(e["bytes"] for e in entries)}
+    (ctx / "payload-manifest.json").write_text(json.dumps(manifest, indent=1))
+    return ctx
+
+
+def payload_key(ctx: Path, extra: dict | None = None) -> str:
+    """Identity of the assembled image: payload content plus the base it is assembled on."""
+    h = cas_mod.sha256_file(ctx / "payload-manifest.json")
+    if extra:
+        h = cas_mod.key_of({"payload": h, **(extra or {})})
+    return h
+
+
+def cmd_package(p: config.Paths, args) -> int:
+    commit = resolve_commit(p, args.commit)
+    tag = args.tag
+    ctx = stage_payload(p, commit)
+    # The base is part of the image identity: a new dependency image must not be papered over by a
+    # payload record produced against the previous one.
+    key = payload_key(ctx, extra={"runtime_base": image_id("localhost/oicm/ds41h:runtime-base-r12.1")})
+    record = p.payload / f"built-{key[:12]}.json"
+    print(f"package: payload {key[:12]} ({json.loads((ctx / 'payload-manifest.json').read_text())['count']} files)")
+    if record.is_file() and not args.force:
+        prev = json.loads(record.read_text())
+        # The record says a payload was built once. That is not the same as "this tag exists and
+        # points at it": the image may have been removed, or the tag may never have been created
+        # under this name. Both are checked before skipping.
+        prev_id = prev.get("image_id", "")
+        if prev_id and image_exists(prev_id):
+            if image_id(tag) != prev_id:
+                podman("tag", prev_id, tag, log=p.logs / "package-retag.log")
+                print(f"package: identical payload -> retagged {prev_id[:12]} as {tag}")
+            else:
+                print(f"package: identical payload already built as {tag} ({prev_id[:12]}); skipping")
+            return 0
+        print(f"package: payload cache hit but image {prev_id[:12]} is gone; assembling")
+    res = podman("build", "-f", str(PKG / "Containerfile.app"),
+                 "--build-arg", "RUNTIME_BASE=localhost/oicm/ds41h:runtime-base-r12.1",
+                 "-t", tag, str(ctx), log=p.logs / f"package-{key[:12]}.log")
+    iid = image_id(tag)
+    record.write_text(json.dumps({"payload_key": key, "tag": tag, "image_id": iid,
+                                  "commit": commit, "seconds": getattr(res, "elapsed", None)}, indent=2))
+    print(f"package: {tag} = {iid}")
+    return 0
+
+
+# --------------------------------------------------------------------------- verify
+VERIFY_POLICY = "2026-12-15.2"
+
+
+def cmd_verify(p: config.Paths, args) -> int:
+    """Independent, fail-closed verification of the FINAL image + a release receipt.
+
+    Three things are deliberate here:
+
+      * `--entrypoint` is overridden. The image's ENTRYPOINT is /app/startup.sh, so a container
+        invoked as `image /bin/bash -c ...` would start the model server and never run the
+        verifier -- a check that silently passes because it never executed.
+      * reports are written to a host-mounted directory. `/tmp` inside `--rm` container is
+        disposable, so a verdict that lives only there cannot be audited.
+      * the receipt is bound to the image id, the verifier contents, the profile and this policy
+        version. Change any of them and the receipt no longer describes this image.
+    """
+    tag = args.tag
+    if not image_exists(tag):
+        print(f"verify: image {tag} does not exist", file=sys.stderr)
+        return 2
+    iid, dig = image_id(tag), image_digest(tag)
+    src = PKG.parent / "ds41h-podman-r12-cu130-amd64"
+    verifiers = ["verify-artifacts.py", "artifact-manifest.py"]
+    vhash = {v: cas_mod.sha256_file(src / v) for v in verifiers if (src / v).is_file()}
+    profile = src / "runtime.sh"
+    report_dir = p.root / "verify-reports" / iid[:12]
+    report_dir.mkdir(parents=True, exist_ok=True)
+    # The verifier runs as the deployment uid (10000), which is not the host user: rootless podman
+    # maps it to a subuid, so a 0755 host directory is not writable from inside. Reports must land
+    # outside the disposable container to be auditable, so this directory is shared explicitly.
+    report_dir.chmod(0o777)
+    checks: list[dict] = []
+    PY = "/srv/ds41h/venv/bin/python3"
+
+    def in_image(script: str, out_name: str, extra_args: list[str], env: list[str],
+                 uid: str = "10000:0") -> dict:
+        cmd = ["podman", "run", "--rm", "--user", uid, "--read-only",
+               "--network=none",                       # proves the verifier needs no network
+               "--tmpfs", "/tmp:rw,size=512m",
+               "--tmpfs", "/srv/ds41h/run:rw,size=64m",
+               "--entrypoint", PY,
+               # The verifier resolves its paths relative to the install root; running it from the
+               # image's default WORKDIR (/app) makes every relative lookup miss.
+               "-w", "/srv/ds41h",
+               # Run the verifier that ships IN the image, not a host copy: that is the code the
+               # release actually delivers, and a script mounted into /tmp resolves its own ROOT and
+               # sibling imports against /tmp -- it then verifies the wrong paths while reporting a
+               # plausible result.
+               "-v", f"{report_dir}:/report:rw,z",
+               *env, tag, f"/app/{script}", *extra_args]
+        r = run(cmd, log=p.logs / f"verify-{script}.log", check=False)
+        rec = {"script": script, "args": extra_args, "rc": r.returncode,
+               "stdout": str(p.logs / f"verify-{script}.log"),
+               "report": str(report_dir / out_name)}
+        print(f"  {script} {' '.join(extra_args):28s} rc={r.returncode}")
+        return rec
+
+    base_env = ["-e", "DS41H_REPO=/srv/ds41h/ds41h",
+                "-e", "FPR_CONFIG=/srv/ds41h/ds41h/fpr/config/h200_r11_dynk.env"]
+    for label, env, name in (("PM_FUSED=1", [], "art-fused1.json"),
+                             ("PM_FUSED=0", ["-e", "ENG_PM_FUSED=0"], "art-fused0.json")):
+        checks.append(in_image("verify-artifacts.py", name,
+                               ["--json", f"/report/{name}"], base_env + env))
+    checks.append(in_image("artifact-manifest.py", "manifest.json",
+                           ["--out", "/report/manifest.json"], base_env))
+    # A verifier that cannot even run as the deployment user is a failure, not a skip.
+    checks.append(in_image("verify-artifacts.py", "art-check.json",
+                           ["--json", "/report/art-check.json"], base_env, uid="10000:10000"))
+
+    failed = [c for c in checks if c["rc"] != 0]
+    manifest = report_dir / "manifest.json"
+    receipt = {
+        "tag": tag, "image_id": iid, "image_digest": dig,
+        "policy": VERIFY_POLICY,
+        "verifier_sha256": vhash,
+        "profile_sha256": cas_mod.sha256_file(profile) if profile.is_file() else "",
+        "artifact_manifest_sha256": cas_mod.sha256_file(manifest) if manifest.is_file() else "",
+        "checks": checks,
+        "toolchain": config.toolchain_identity(p),
+        "verdict": "PASS" if not failed else "FAIL",
+        "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    p.receipts.mkdir(parents=True, exist_ok=True)
+    rp = p.receipts / f"{iid[:12]}-{cas_mod.key_of(receipt)[:8]}.json"
+    rp.write_text(json.dumps(receipt, indent=2) + "\n")
+    print(f"verify: {receipt['verdict']} {iid[:12]} -> {rp}")
+    if failed:
+        print(f"verify: {len(failed)} check(s) failed; reports in {report_dir}", file=sys.stderr)
+    return 0 if not failed else 1
+
+
+def cmd_receipt(p: config.Paths, args) -> int:
+    """Show whether a receipt still applies to the current image."""
+    receipts = sorted(p.receipts.glob("*.json")) if p.receipts.is_dir() else []
+    if not receipts:
+        print("no receipts")
+        return 1
+    for r in receipts[-5:]:
+        d = json.loads(r.read_text())
+        live = image_id(d["tag"])
+        fresh = live == d["image_id"]
+        print(f"{d['tag']:44s} {d['verdict']:4s} receipt={d['image_id'][:12]} live={live[:12] or 'absent'} "
+              f"{'current' if fresh else 'STALE'}")
+    return 0
+
+
+# --------------------------------------------------------------------------- one-command build
+def cmd_build(p: config.Paths, args) -> int:
+    """compile -> package -> verify, skipping whatever is already up to date."""
+    t0 = time.time()
+    steps = []
+    for name, fn in (("compile", cmd_compile), ("package", cmd_package), ("verify", cmd_verify)):
+        if args.skip and name in args.skip:
+            continue
+        t = time.time()
+        rc = fn(p, args)
+        steps.append({"step": name, "rc": rc, "seconds": round(time.time() - t, 1)})
+        if rc != 0:
+            print(f"build: {name} failed (rc={rc}); stopping")
+            break
+    total = round(time.time() - t0, 1)
+    print(f"build: total {total}s -> " + ", ".join(f"{s['step']} {s['seconds']}s rc={s['rc']}" for s in steps))
+    report = p.logs / "last-build.json"
+    report.write_text(json.dumps({"total_seconds": total, "steps": steps}, indent=2))
+    return 0 if all(s["rc"] == 0 for s in steps) else 1
+
+
+# --------------------------------------------------------------------------- cache
+def cmd_cache(p: config.Paths, args) -> int:
+    c = cas_mod.Cas(p.cas, p.locks)
+    st = c.stats()
+    if args.action == "stats":
+        print(json.dumps(st, indent=2))
+        cc = subprocess.run(["ccache", "-s"], capture_output=True, text=True)
+        if cc.returncode == 0:
+            print("--- ccache ---")
+            print(cc.stdout)
+        return 0
+    # gc
+    keep: set[str] = set()
+    for rec in p.registry.glob("*.json"):
+        try:
+            keep |= {e.get("key") for e in json.loads(rec.read_text()) if e.get("key")}
+        except Exception:  # noqa: BLE001
+            pass
+    for built in p.payload.glob("built-*.json"):
+        keep |= {json.loads(built.read_text()).get("payload_key")}
+    dead = c.gc_plan({k for k in keep if k})
+    total = sum(c.entry(k).stat().st_size for k in dead if c.entry(k).exists()) if dead else 0
+    print(f"gc: {len(dead)} unreferenced entries, {total / 2**20:.0f} MiB "
+          f"({'dry-run' if not args.apply else 'deleting'})")
+    if args.apply:
+        for k in dead:
+            shutil.rmtree(c.entry(k), ignore_errors=True)
+    return 0
