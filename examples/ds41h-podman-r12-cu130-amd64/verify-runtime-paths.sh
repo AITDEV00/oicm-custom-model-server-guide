@@ -61,10 +61,18 @@ OICM_ENV="${OICM_INPUTS:-$SCRIPT_DIR/verify-oicm-inputs.env}"
 
 # Every role starts from the shipped entry point. The model is mounted read-only,
 # exactly like the PVC, and /tmp is a dedicated disk-backed bind per role.
+clean_role_tmp() {
+    # The container writes its runtime tree as uid 10000; the invoking host user cannot
+    # remove those files, so a failed plain rm -rf silently leaves the last run's tree and
+    # the restart role then "reuses" it (observed: 0 copies across two starts -> FAIL).
+    rm -rf "$1" 2>/dev/null || true
+    [ -e "$1" ] && podman unshare rm -rf "$1"
+    [ -e "$1" ] && fail "cannot clean stale harness tmp $1"
+}
 run_role() {
     local role=$1 script=$2 log="$LOG_DIR/$1.log"
     say "--- role $role -> $log"
-    rm -rf "$TEST_TMP_BASE/$role"; mkdir -p "$TEST_TMP_BASE/$role"
+    clean_role_tmp "$TEST_TMP_BASE/$role"; mkdir -p "$TEST_TMP_BASE/$role"
     chmod 1777 "$TEST_TMP_BASE/$role"
     podman run --rm --read-only --read-only-tmpfs=false --user 10000:10000 --cap-drop=ALL \
         --security-opt no-new-privileges \
@@ -81,7 +89,7 @@ run_role() {
 # (The 0644-startup.sh crash of r12.1-final-...-07878ab shipped because every
 # earlier role overrode the entrypoint.)
 say "--- role defaults (image OCI defaults: ENTRYPOINT + USER) -> $LOG_DIR/defaults.log"
-rm -rf "$TEST_TMP_BASE/defaults"; mkdir -p "$TEST_TMP_BASE/defaults"; chmod 1777 "$TEST_TMP_BASE/defaults"
+clean_role_tmp "$TEST_TMP_BASE/defaults"; mkdir -p "$TEST_TMP_BASE/defaults"; chmod 1777 "$TEST_TMP_BASE/defaults"
 podman run --rm --read-only --read-only-tmpfs=false --cap-drop=ALL \
     --security-opt no-new-privileges \
     --tmpfs "/dev/shm:rw,size=${SHM_SIZE:-1g},mode=1777" \
@@ -105,7 +113,7 @@ for VARIANT in default explicit; do
     log="$LOG_DIR/identity-$VARIANT.log"
     say "--- role identity-$VARIANT -> $log"
     UARG=(); [ "$VARIANT" = explicit ] && UARG=(--user 10000:10000)
-    rm -rf "$TEST_TMP_BASE/identity"; mkdir -p "$TEST_TMP_BASE/identity"; chmod 1777 "$TEST_TMP_BASE/identity"
+    clean_role_tmp "$TEST_TMP_BASE/identity"; mkdir -p "$TEST_TMP_BASE/identity"; chmod 1777 "$TEST_TMP_BASE/identity"
     podman run --rm --read-only --read-only-tmpfs=false --cap-drop=ALL \
         --security-opt no-new-privileges "${UARG[@]}" \
         --tmpfs "/dev/shm:rw,size=${SHM_SIZE:-1g},mode=1777" \
