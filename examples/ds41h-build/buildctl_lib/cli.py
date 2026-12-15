@@ -29,6 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--parent-image", default="")
     b.add_argument("--force", action="store_true")
 
+    pr = sub.add_parser("profile", help="resolve the serving profile and exact kernel variants")
     pl = sub.add_parser("plan", help="show why each target is dirty or clean (no compiling)")
     pl.add_argument("--commit", default="")
 
@@ -77,6 +78,7 @@ def main(argv: list[str] | None = None) -> int:
         "seed": seed.cmd_seed,
         "compile": ops.cmd_compile, "package": ops.cmd_package, "verify": ops.cmd_verify,
         "receipt": ops.cmd_receipt, "cache": ops.cmd_cache, "build": ops.cmd_build,
+        "profile": ops.cmd_profile,
     }
     try:
         return table[a.cmd](p, a)

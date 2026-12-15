@@ -476,6 +476,66 @@ def cmd_compile(p: config.Paths, args) -> int:
         lock_ctx.__exit__(None, None, None)
 
 
+def _mounts(p: config.Paths, wt: Path) -> list[str]:
+    """The mounts every in-container driver needs. One definition, so a new driver cannot forget one."""
+    return [
+        "-v", f"{wt}:/srv/ds41h/ds41h:z",
+        "-v", f"{p.native_build}:/srv/ds41h/build/native:z",
+        "-v", f"{p.cas}:/cas:z",
+        "-v", f"{p.logs}:/logs:z",
+        "-v", f"{p.ccache}:/ccache:z",
+        "-v", f"{PKG}:/buildctl:ro,z",
+    ]
+
+
+def cmd_profile(p: config.Paths, args) -> int:
+    """Resolve the serving profile and the exact kernel variants, from the real loaders.
+
+    The result is the single source of truth for compilation, packaging and verification: it names
+    the `moe_x2` artifact by the tag the engine computes, so no consumer has to rebuild that name.
+    """
+    commit = resolve_commit(p, getattr(args, "commit", None))
+    wt = ensure_worktree(p, commit)
+    stage_deps(p, wt)
+    mounts = _mounts(p, wt)
+    env = ["-e", "LD_LIBRARY_PATH=/usr/local/cuda/compat:/usr/local/nvidia/lib:/usr/local/nvidia/lib64",
+           "-e", "BUILDCTL_PKG=/buildctl", "-e", "PYTHONPATH=/buildctl",
+           "-e", "DS41H_REPO=/srv/ds41h/ds41h", "-e", "CUDA_VISIBLE_DEVICES=",
+           "-e", f"BUILDCTL_ENGINE_COMMIT={commit}",
+           "-e", "TORCH_CUDA_ARCH_LIST=9.0a"]
+    out = "/srv/ds41h/build/profile/RESOLVED_PROFILE.json"
+    cmd = ["podman", "run", "--rm", "--user", "0",
+           "--entrypoint", "/srv/ds41h/venv/bin/python"] + mounts + env + [
+        "localhost/oicm/ds41h:builder-r12.1", "-m", "buildctl_lib.profile", out]
+    res = run(cmd, log=p.logs / "profile.log", check=False)
+    blob = None
+    text = (p.logs / "profile.log").read_text(errors="replace") if (p.logs / "profile.log").is_file() else ""
+    if "<<<RESOLVED_PROFILE_BEGIN>>>" in text:
+        # rindex, not index: `run()` appends to the log, so a stale marker from a previous run
+        # must never shadow the current one (a failed run leaves the old markers in place).
+        a = text.rindex("<<<RESOLVED_PROFILE_BEGIN>>>") + len("<<<RESOLVED_PROFILE_BEGIN>>>")
+        b = text.index("<<<RESOLVED_PROFILE_END>>>", a)
+        blob = json.loads(text[a:b].strip())
+    if blob is None:
+        print("profile: FAILED to resolve (see logs/profile.log)", file=sys.stderr)
+        return 1
+    dst = p.root / "profile" / "RESOLVED_PROFILE.json"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(json.dumps(blob, indent=2) + "\n")
+    x2 = blob["variants"]["moe_x2"]
+    print(f"profile: {dst}")
+    print(f"  engine        {blob['engine_commit'][:12]}")
+    print(f"  compile sets  {len(blob['compile_affecting'])} of "
+          f"{len(blob['compile_affecting']) + len(blob['runtime_only'])} switches")
+    print(f"  profile hash  {blob['profile_hash'][:16]}")
+    print(f"  moe_x2 tag    {x2['tag']}")
+    print(f"  moe_x2 defs   {len(x2['defs'])}: {' '.join(f'{k}={v}' for k, v in x2['defs'].items())}")
+    print(f"  moe_x2 path   {x2['artifact']}")
+    for e in blob["variants"]["extensions"]:
+        print(f"  loader        {e['module']:34s} -> {e['path']}")
+    return 0 if res.returncode == 0 else 1
+
+
 def _compile_locked(p: config.Paths, args, commit: str, wt: Path, staged) -> int:
     phases = [args.only] if args.only else []
     phases_wanted = bool(phases) or bool(getattr(args, "force_target", ""))
@@ -704,6 +764,113 @@ def cmd_package(p: config.Paths, args) -> int:
 VERIFY_POLICY = "2026-12-15.2"
 
 
+# --------------------------------------------------------------------------- exact variants
+# A glob match is not evidence. `fpr/engine/build/moe_x2/*/moe_x2*.so` is satisfied by ANY variant,
+# so it reported PASS on an image that carried a kernel the served configuration would never load.
+# These checks name the exact artifact the resolved profile selects, and refuse an image in which a
+# *different* variant of the same module is the only one present.
+
+EXACT_PROBE = r'''
+import hashlib, json, os, sys
+from pathlib import Path
+
+ROOT = Path("/srv/ds41h/ds41h")
+want = json.loads(os.environ["EXACT_WANT"])
+out = []
+for item in want:
+    rel = item["path"]
+    p = ROOT / rel
+    ok = p.is_file()
+    rec = {"name": item["name"], "path": rel, "present": ok,
+           "sha256": "", "size": 0, "shadow": []}
+    if ok:
+        rec["size"] = p.stat().st_size
+        h = hashlib.sha256()
+        with p.open("rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
+        rec["sha256"] = h.hexdigest()
+    if item.get("shadow"):
+        d = ROOT / item["shadow"]
+        if d.is_dir():
+            rec["shadow"] = sorted(str(x.relative_to(ROOT)) for x in d.glob("*/" + item["shadow_glob"]))
+    out.append(rec)
+print("<<<EXACT_JSON>>>")
+print(json.dumps(out))
+print("<<<EXACT_END>>>")
+'''
+
+
+def exact_variant_spec(p: config.Paths, commit: str) -> list[dict]:
+    """The exact artifacts the resolved profile selects, with no wildcards left.
+
+    Every path here was recorded from a real loader invocation by `buildctl profile` -- the
+    loaders' own code computed them, so a change in C1M_BUILD, a drafter kind or the moe_x2 define
+    set changes the spec without this file being edited.
+    """
+    prof_p = p.root / "profile" / "RESOLVED_PROFILE.json"
+    if not prof_p.is_file():
+        raise SystemExit("no RESOLVED_PROFILE.json: run `buildctl profile` first")
+    prof = json.loads(prof_p.read_text())
+    if prof.get("engine_commit", "")[:12] != commit[:12]:
+        raise SystemExit(f"RESOLVED_PROFILE.json is for {prof.get('engine_commit','')[:12]}, "
+                         f"but the requested commit is {commit[:12]}: rerun `buildctl profile`")
+    spec: list[dict] = []
+    x2 = prof["variants"]["moe_x2"]
+    spec.append({"name": "moe_x2", "path": x2["artifact"],
+                 "shadow": "fpr/engine/build/moe_x2", "shadow_glob": "moe_x2*.so",
+                 "defs": x2["defs"]})
+    for e in prof["variants"]["extensions"]:
+        if not e["path"] or e["module"].startswith("moe_x2"):
+            continue
+        spec.append({"name": e["module"], "path": e["path"]})
+    # The six production MoE extensions: REQUIRED_ARTIFACTS.json pins their exact paths.
+    ra = json.loads((PKG.parent / "ds41h-podman-r12-cu130-amd64" / "REQUIRED_ARTIFACTS.json").read_text())
+    for name, ent in ra["artifacts"].items():
+        spec.append({"name": name, "path": ent["path"]})
+    seen: set[str] = set()
+    out: list[dict] = []
+    for it in spec:
+        if it["path"] in seen:
+            continue
+        seen.add(it["path"])
+        out.append(it)
+    return out
+
+
+def check_exact_variants(p: config.Paths, tag: str, report_dir: Path, commit: str) -> dict:
+    """Ask the final image for the exact artifacts, and for any shadowing variants."""
+    spec = exact_variant_spec(p, commit)
+    env = ["-e", "EXACT_WANT=" + json.dumps(spec)]
+    cmd = ["podman", "run", "--rm", "--user", "0", "--read-only",
+           "--entrypoint", "/srv/ds41h/venv/bin/python3", "-w", "/srv/ds41h",
+           *env, tag, "-c", EXACT_PROBE]
+    r = run(cmd, log=p.logs / "verify-exact-variants.log", check=False)
+    text = (p.logs / "verify-exact-variants.log").read_text(errors="replace")
+    rows: list[dict] = []
+    if "<<<EXACT_JSON>>>" in text:
+        a = text.rindex("<<<EXACT_JSON>>>") + len("<<<EXACT_JSON>>>")   # rindex: the log appends
+        b = text.index("<<<EXACT_END>>>", a)
+        rows = json.loads(text[a:b].strip())
+    (report_dir / "exact-variants.json").write_text(json.dumps(
+        {"tag": tag, "spec": spec, "results": rows}, indent=2) + "\n")
+    missing = [r["name"] for r in rows if not r["present"]]
+    shadowed = [r["name"] for r in rows
+                if r.get("shadow") and len(r["shadow"]) > 1]
+    for r in rows:
+        state = "present" if r["present"] else "MISSING"
+        extra = f" ({len(r['shadow'])} variants)" if r.get("shadow") else ""
+        print(f"  exact {r['name']:16s} {state:8s}{extra} {r['path'][:70]}")
+    ok = not missing and not shadowed and len(rows) == len(spec)
+    if missing:
+        print(f"  exact: MISSING {missing}", file=sys.stderr)
+    if shadowed:
+        print(f"  exact: more than one variant present for {shadowed} "
+              f"(the loader would pick by tag, so the others are dead weight or a mislabel)",
+              file=sys.stderr)
+    return {"ok": ok, "missing": missing, "shadowed": shadowed, "checked": len(rows)}
+
+
 def cmd_verify(p: config.Paths, args) -> int:
     """Independent, fail-closed verification of the FINAL image + a release receipt.
 
@@ -770,6 +937,13 @@ def cmd_verify(p: config.Paths, args) -> int:
     checks.append(in_image("verify-artifacts.py", "art-check.json",
                            ["--json", "/report/art-check.json"], base_env, uid="10000:10000"))
 
+    # The manifest above is deliberately generic; this is the exact-variant gate. It runs after it
+    # so that a generic PASS can never mask a wrong kernel.
+    exact = check_exact_variants(p, tag, report_dir, resolve_commit(p, getattr(args, "commit", None)))
+    checks.append({"script": "exact-variants", "args": [], "rc": 0 if exact["ok"] else 1,
+                   "stdout": str(p.logs / "verify-exact-variants.log"),
+                   "report": str(report_dir / "exact-variants.json")})
+
     failed = [c for c in checks if c["rc"] != 0]
     manifest = report_dir / "manifest.json"
     receipt = {
@@ -778,6 +952,7 @@ def cmd_verify(p: config.Paths, args) -> int:
         "verifier_sha256": vhash,
         "profile_sha256": cas_mod.sha256_file(profile) if profile.is_file() else "",
         "artifact_manifest_sha256": cas_mod.sha256_file(manifest) if manifest.is_file() else "",
+        "exact_variants": exact,
         "checks": checks,
         "toolchain": config.toolchain_identity(p),
         "verdict": "PASS" if not failed else "FAIL",
