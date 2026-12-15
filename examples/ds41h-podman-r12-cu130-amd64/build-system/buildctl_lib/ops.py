@@ -493,6 +493,32 @@ def _mounts(p: config.Paths, wt: Path) -> list[str]:
     ]
 
 
+def _profile_current(p: config.Paths, commit: str) -> bool:
+    """Is the stored RESOLVED_PROFILE.json still about these inputs?
+
+    Compares the engine commit and the recorded source-file hashes against the live files; a
+    no-op incremental build must not pay a 40-second container just to re-derive a profile that
+    has not changed. Anything unexpected counts as stale (fail closed, re-resolve).
+    """
+    prof_p = p.root / "profile" / "RESOLVED_PROFILE.json"
+    if not prof_p.is_file():
+        return False
+    try:
+        prof = json.loads(prof_p.read_text())
+        if prof.get("engine_commit", "")[:12] != commit[:12]:
+            return False
+        for src in prof.get("sources", []):
+            # the profile records in-container absolute paths plus a repo-relative `rel`;
+            # resolve against the engine checkout on the host
+            rel = src.get("rel") or ""
+            f = (p.engine_repo / rel) if rel else Path(src["path"])
+            if not f.is_file() or cas_mod.sha256_file(f) != src.get("sha256"):
+                return False
+        return True
+    except (json.JSONDecodeError, KeyError, OSError):
+        return False
+
+
 def cmd_profile(p: config.Paths, args) -> int:
     """Resolve the serving profile and the exact kernel variants, from the real loaders.
 
@@ -500,6 +526,12 @@ def cmd_profile(p: config.Paths, args) -> int:
     the `moe_x2` artifact by the tag the engine computes, so no consumer has to rebuild that name.
     """
     commit = resolve_commit(p, getattr(args, "commit", None))
+    if not getattr(args, "force", False) and _profile_current(p, commit):
+        prof = json.loads((p.root / "profile" / "RESOLVED_PROFILE.json").read_text())
+        x2 = prof["variants"]["moe_x2"]
+        print(f"profile: current for {commit[:12]} (hash {prof['profile_hash'][:16]}); "
+              f"moe_x2 {x2['tag'][:44]}...")
+        return 0
     wt = ensure_worktree(p, commit)
     stage_deps(p, wt)
     mounts = _mounts(p, wt)
@@ -997,7 +1029,12 @@ def cmd_verify(p: config.Paths, args) -> int:
 
 
 def cmd_receipt(p: config.Paths, args) -> int:
-    """Show whether a receipt still applies to the current image."""
+    """Show whether a receipt still applies to the current image -- and fail closed.
+
+    This is a gate, not a report: a publishing workflow calls it and must not proceed when the
+    newest receipt for the tag is stale, belongs to a FAIL verdict, or does not exist. Returning
+    0 while printing STALE made a bad receipt look like an authorization.
+    """
     receipts = sorted(p.receipts.glob("*.json")) if p.receipts.is_dir() else []
     want = getattr(args, "tag", "") or ""
     if want:
@@ -1005,6 +1042,7 @@ def cmd_receipt(p: config.Paths, args) -> int:
     if not receipts:
         print("no receipts" + (f" for {want}" if want else ""))
         return 1
+    rows = []
     for r in receipts[-5:]:
         d = json.loads(r.read_text())
         live = image_id(d["tag"])
@@ -1017,8 +1055,19 @@ def cmd_receipt(p: config.Paths, args) -> int:
                 if cas_mod.sha256_file(src / name) != want_hash:
                     fresh = False              # verifier changed: the verdict is not about this code
                     break
+        rows.append((d, live, fresh))
         print(f"{d['tag']:44s} {d['verdict']:4s} receipt={d['image_id'][:12]} live={live[:12] or 'absent'} "
               f"{'current' if fresh else 'STALE'}")
+    # The gate is on the NEWEST receipt for the tag: an older PASS must not authorise publishing
+    # an image that a later FAIL or a policy change already invalidates.
+    newest, live, fresh = rows[-1]
+    if not fresh:
+        print(f"receipt: REFUSING -- newest receipt for {newest['tag']} is not current "
+              f"(verdict {newest['verdict']}, live {live[:12] or 'absent'})", file=sys.stderr)
+        return 1
+    if newest["verdict"] != "PASS":
+        print(f"receipt: REFUSING -- newest receipt verdict is {newest['verdict']}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -1027,7 +1076,11 @@ def cmd_build(p: config.Paths, args) -> int:
     """compile -> package -> verify, skipping whatever is already up to date."""
     t0 = time.time()
     steps = []
-    for name, fn in (("compile", cmd_compile), ("package", cmd_package), ("verify", cmd_verify)):
+    # `profile` runs between compile and verify: it imports the engine (which needs the native
+    # build products), and verify's exact-variant gate reads the profile it writes. A build that
+    # never resolved the profile would either fail verification or silently skip the gate.
+    for name, fn in (("compile", cmd_compile), ("profile", cmd_profile),
+                    ("package", cmd_package), ("verify", cmd_verify)):
         if args.skip and name in args.skip:
             continue
         t = time.time()

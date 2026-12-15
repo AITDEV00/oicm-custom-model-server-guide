@@ -30,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--force", action="store_true")
 
     pr = sub.add_parser("profile", help="resolve the serving profile and exact kernel variants")
+    pr.add_argument("--commit", default="")
+    pr.add_argument("--force", action="store_true", help="re-resolve even when the stored profile matches")
     pl = sub.add_parser("plan", help="show why each target is dirty or clean (no compiling)")
     pl.add_argument("--commit", default="")
 

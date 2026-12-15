@@ -188,101 +188,92 @@ verify-sglang-podman-1.0.0-cu130: # Offline check: image version + sglang serve 
 	@echo '--- harness syntax (no GPU path) ---'
 	@podman run --rm --entrypoint bash oicm/sglang:1.0.0-cu130-amd64 -n /app/startup.sh && echo '  ok: bash -n'
 
-# --- ds41h R12 (native C++/CUDA FPR engine, DeepSeek-V4.1-Flash) ------------
+# --- ds41h R12.1 (native C++/CUDA FPR engine, DeepSeek-V4.1-Flash) ------------
 #
 # NOT an SGLang release and NOT stock vLLM: ds41h runs vLLM 0.32.0 only as its
 # HTTP/API layer and replaces the scheduler and executor with native C++/CUDA.
-# There is no upstream image, so this image builds the runtime from source at a
-# pinned commit:
-#     https://github.com/AITDEV00/ds41h  tag R12
-#     commit 9d6c9673ff42b770892dd8f5b29a5611c8bd370e
-# The Dockerfile asserts both the commit and the tag, so building from `main`
-# is impossible.
+# All building goes through the incremental buildctl backend in
+# $(DS41H_DIR)/build-system: persistent build root, content-addressed cache,
+# pinned dependency images, minimal OCI assembly, exact-variant verification.
+# Nothing needs a GPU: compilation targets SM90a with CUDA_VISIBLE_DEVICES=.
 #
-# Image size: unlike the SGLang example (mostly one upstream layer), this image
-# carries the venv (~25G), the native tree and the prebuilt CUDA extensions. It
-# is built for 4x H200 NVL and serves with tensor-parallel-size 1 -- the custom
-# PhysExecutor drives all four GPUs from one process.
-DS41H_IMAGE := localhost/oicm/ds41h:r12-cu130-amd64
-DS41H_REPO  := openinnovationai/platform/mlops/mlops-serving/ds41h
-DS41H_TAG   := r12-cu130-amd64
-DS41H_DIR   := ds41h-podman-r12-cu130-amd64
+# The engine commit is resolved from the actual intended checkout (not the old
+# upstream pin): set DS41H_ENGINE_REPO to the fork and DS41H_ENGINE_REF to a
+# commit, or let it default to that checkout's HEAD.
+DS41H_DIR        ?= ds41h-podman-r12-cu130-amd64
+DS41H_BUILDCTL   := $(DS41H_DIR)/build-system/buildctl
+DS41H_ENGINE_REPO ?= $(HOME)/ADEO/llm/ds41h
+DS41H_ENGINE_REF ?= $(shell git -C $(DS41H_ENGINE_REPO) rev-parse HEAD 2>/dev/null)
+DS41H_BUILD_ROOT ?= $(HOME)/ds41h-build
+DS41H_JOBS       ?= 0
+DS41H_REGISTRY   ?= registry.adeoaiengine.ecouncil.ae
+DS41H_REPO       ?= openinnovationai/platform/mlops/mlops-serving/ds41h
+DS41H_TAG        ?= r12.1-final-h200x4-cu130-$(shell date +%Y%m%d)-$(shell git -C $(DS41H_ENGINE_REPO) rev-parse --short=7 HEAD 2>/dev/null)
+DS41H_IMAGE      ?= localhost/oicm/ds41h:$(DS41H_TAG)
+# A clean release never reuses the canonical incremental root: it gets its own
+# per-tag root, so it starts with an empty CAS/ccache and no binary seeding.
+DS41H_RELEASE_ROOT ?= $(HOME)/ds41h-release
 
-# The build clones and compiles; a cold build is long (venv ~25G, then the
-# native stack). Nothing here needs a GPU: build_native.sh runs CUDA_VISIBLE_
-# DEVICES= and the venv install is CPU-only.
-build-ds41h-r12-cu130: # Build the ds41h R12 OICM serving image (source build at the pinned commit)
-	@podman build --platform=linux/amd64 -t oicm/ds41h:r12-cu130-amd64 -f $(DS41H_DIR)/Dockerfile $(DS41H_DIR)
-	@podman tag oicm/ds41h:r12-cu130-amd64 $(DS41H_IMAGE)
+.PHONY: doctor-ds41h-r12-cu130 bootstrap-ds41h-r12-cu130 plan-ds41h-r12-cu130 \
+	build-ds41h-r12-cu130 verify-ds41h-r12-cu130 push-ds41h-r12-cu130 \
+	verify-ds41h-r12-cu130-harbor release-ds41h-r12-cu130 \
+	release-ds41h-r12-cu130-clean clean-ds41h-r12-cu130
 
-# Extend the exact local rofix image, or set BASE to an immutable Harbor digest.
-# PATCH_CONTEXT is optional. Put importable new Python modules in patch-site/.
-DS41H_BASE := localhost/oicm/ds41h:r12-rofix-inputs-20261209-cu130-amd64
-DS41H_PATCH_TAG := r12-next-cu130-amd64
-build-ds41h-r12-overlay: # Build a tested overlay; BASE pins the preserved base
-	@podman build --platform=linux/amd64 \
-		--build-arg BASE=$(DS41H_BASE) --build-context patches=$(DS41H_DIR)/patches \
-		-t localhost/oicm/ds41h:$(DS41H_PATCH_TAG) -f $(DS41H_DIR)/Dockerfile.overlay $(DS41H_DIR)
+doctor-ds41h-r12-cu130: # DS41H: host, images, profile and cache diagnostics
+	@"$(DS41H_BUILDCTL)" --build-root "$(DS41H_BUILD_ROOT)" doctor
 
-push-ds41h-r12-overlay: # Direct corporate-network push of a NEW overlay tag. Digest is printed
-	@podman push --tls-verify=false --digestfile /tmp/ds41h-overlay-manifest-digest.txt \
-		localhost/oicm/ds41h:$(DS41H_PATCH_TAG) registry.adeoaiengine.ecouncil.ae/$(DS41H_REPO):$(DS41H_PATCH_TAG)
+bootstrap-ds41h-r12-cu130: # DS41H: pin/extract the dependency images once (idempotent)
+	@"$(DS41H_BUILDCTL)" --build-root "$(DS41H_BUILD_ROOT)" bootstrap
 
-verify-ds41h-r12-overlay-harbor: # Compare the pushed overlay config and layer IDs against the local image
-	@$(DS41H_DIR)/verify-harbor.py --insecure-registry \
-		--image localhost/oicm/ds41h:$(DS41H_PATCH_TAG) --repo $(DS41H_REPO) --tag $(DS41H_PATCH_TAG)
+plan-ds41h-r12-cu130: # DS41H: show why each target is dirty or clean (no compiling)
+	@"$(DS41H_BUILDCTL)" --build-root "$(DS41H_BUILD_ROOT)" plan --commit "$(DS41H_ENGINE_REF)"
 
-# Historical optional relay. Prefer the direct corporate-network targets below;
-# the user has explicitly selected that path. Delivery does not mutate configs.
-deliver-ds41h-r12-cu130: # Optional historical MinIO relay, for slow/off-site links only
-	@$(DS41H_DIR)/deliver-image.sh $(DS41H_IMAGE) $(DS41H_REPO) $(DS41H_TAG)
+build-ds41h-r12-cu130: # DS41H: incremental compile -> profile -> package -> verify
+	@"$(DS41H_BUILDCTL)" --build-root "$(DS41H_BUILD_ROOT)" --jobs "$(DS41H_JOBS)" \
+		build --commit "$(DS41H_ENGINE_REF)" --tag "$(DS41H_IMAGE)"
 
-# Recovery path only, when the relay is unavailable. Expect hours.
-push-ds41h-r12-cu130: # Direct podman push of ds41h R12 (recovery only; slow, no dedupe)
-	@podman tag $(DS41H_IMAGE) registry.adeoaiengine.ecouncil.ae/$(DS41H_REPO):$(DS41H_TAG)
-	@podman push --tls-verify=false registry.adeoaiengine.ecouncil.ae/$(DS41H_REPO):$(DS41H_TAG)
+verify-ds41h-r12-cu130: # DS41H: verify the final image (exact variants, ABI, deployment uid)
+	@"$(DS41H_BUILDCTL)" --build-root "$(DS41H_BUILD_ROOT)" verify --tag "$(DS41H_IMAGE)"
 
-# Read-only. Compares the registry manifest against the LOCAL image digests and,
-# critically, the registry CONFIG BLOB's rootfs.diff_ids against the local
-# RootFS.Layers. Comparing manifest layer digests (compressed) against local
-# diff_ids (uncompressed) always fails and is NOT what this does.
-verify-ds41h-r12-cu130-harbor: # Read-only Harbor check: manifest + config rootfs.diff_ids vs the local image
-	@$(DS41H_DIR)/verify-harbor.py --insecure-registry \
-		--image $(DS41H_IMAGE) --repo $(DS41H_REPO) --tag $(DS41H_TAG) $(ARGS)
+push-ds41h-r12-cu130: # DS41H: push the VERIFIED immutable image ID; gate refuses stale/FAIL receipts
+	@id="$$(podman inspect --format '{{.Id}}' "$(DS41H_IMAGE)" 2>/dev/null)"; \
+	test -n "$$id" || { echo "no local image $(DS41H_IMAGE); run make build-ds41h-r12-cu130"; exit 1; }; \
+	"$(DS41H_BUILDCTL)" --build-root "$(DS41H_BUILD_ROOT)" receipt --tag "$(DS41H_IMAGE)" || \
+		{ echo "push: REFUSED -- no current PASS receipt for $(DS41H_IMAGE)"; exit 1; }; \
+	echo "pushing $$id as $(DS41H_REGISTRY)/$(DS41H_REPO):$(DS41H_TAG)"; \
+	podman push --digestfile "$(DS41H_BUILD_ROOT)/logs/push-digest-$(DS41H_TAG).txt" \
+		"$$id" "$(DS41H_REGISTRY)/$(DS41H_REPO):$(DS41H_TAG)"; \
+	echo "registry digest: $$(cat "$(DS41H_BUILD_ROOT)/logs/push-digest-$(DS41H_TAG).txt")"
 
-# Offline smoke test: no GPU, no model, no registry. Confirms the pinned commit,
-# the venv versions, the native artifacts, the b2a_r9 directory the shipped
-# native.env names, and that all three harness scripts parse.
-verify-ds41h-r12-cu130: # Offline check: commit pin, venv versions, native artifacts, harness syntax
-	@echo '--- exact immutable Git tree state, commit and tag ---'
-	@podman run --rm -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
-		--entrypoint bash oicm/ds41h:r12-cu130-amd64 -c 'test "$$(git -C /srv/ds41h/ds41h rev-parse HEAD)" = 9d6c9673ff42b770892dd8f5b29a5611c8bd370e && test -z "$$(git -C /srv/ds41h/ds41h status --porcelain --untracked-files=no)" && test "$$(cat /srv/ds41h/DS41H_COMMIT)" = 9d6c9673ff42b770892dd8f5b29a5611c8bd370e && test "$$(cat /srv/ds41h/DS41H_TAG)" = R12 && echo "  ok: exact R12 commit and clean tracked tree"'
-	@echo '--- venv versions (vllm 0.32.0 / torch 2.13.0) ---'
-	@podman run --rm --entrypoint /srv/ds41h/venv/bin/python oicm/ds41h:r12-cu130-amd64 -c \
-		"import sys,vllm,torch;print(sys.version.split()[0],vllm.__version__,torch.__version__);assert vllm.__version__=='0.32.0';assert torch.__version__.startswith('2.13.0')"
-	@echo '--- native artifacts ---'
-	@podman run --rm --entrypoint bash oicm/ds41h:r12-cu130-amd64 -c \
-		"test -x /srv/ds41h/ds41h/frontend_cxx/build/frontend_cxx && echo '  ok: frontend_cxx'; \
-		 test -f /srv/ds41h/build/native/xgr/libxgrammar.a && echo '  ok: libxgrammar.a'; \
-		 ls /srv/ds41h/build/native/b2a_r9/fpr_core2b*.so >/dev/null && echo '  ok: fpr_core2b via b2a_r9'; \
-		 test -f /srv/ds41h/ds41h/fpr/build/prebuilt.env && echo '  ok: prebuilt.env'; \
-		 test -f /srv/ds41h/PREBUILT_SOS.txt && echo '  ok: extension inventory'; \
-		 test -f /srv/ds41h/ds41h/frontend_cxx/third_party/install/lib64/libzmq.a && echo '  ok: vendored lib64 mapping'"
-	@echo '--- native core imports in the pinned venv ---'
-	@podman run --rm --entrypoint /srv/ds41h/venv/bin/python oicm/ds41h:r12-cu130-amd64 -c \
-		"import sys;sys.path.insert(0,'/srv/ds41h/build/native/b2a_r9');import fpr_kvtables,fpr_sched_py,fpr_core_py,fpr_core2b;print('  ok: core, scheduler, KV-table extensions')"
-	@echo '--- read-only runtime user and tree ---'
-	@podman run --rm --read-only --tmpfs /tmp --entrypoint python oicm/ds41h:r12-cu130-amd64 -c \
-		"import os;assert os.getuid()==10000;assert open('/srv/ds41h/DS41H_COMMIT').read().strip()=='9d6c9673ff42b770892dd8f5b29a5611c8bd370e';print('  ok: uid 10000 reads the pinned tree with a read-only rootfs')"
-	@echo '--- image contract ---'
-	@test "$$(podman inspect --format '{{.Config.User}}' oicm/ds41h:r12-cu130-amd64)" = 10000
-	@test "$$(podman inspect --format '{{.Config.Entrypoint}}' oicm/ds41h:r12-cu130-amd64)" = '[/app/startup.sh]'
-	@podman inspect oicm/ds41h:r12-cu130-amd64 | grep -q 'ai.ds41h.commit'
-	@echo '  ok: user 10000, entrypoint /app/startup.sh, commit label present'
-	@echo '--- harness syntax (no GPU path) ---'
-	@podman run --rm --entrypoint bash oicm/ds41h:r12-cu130-amd64 -c \
-		"bash -n /app/startup.sh && bash -n /app/runtime.sh && python3 -c 'import ast;ast.parse(open(\"/app/arg_normalizer.py\").read())' && echo '  ok: bash -n + python parse'"
+verify-ds41h-r12-cu130-harbor: # DS41H: read-only Harbor check (manifest + config diff_ids vs local)
+	@"$(DS41H_DIR)/verify-harbor.py" --insecure-registry \
+		--image "$(DS41H_IMAGE)" --repo "$(DS41H_REPO)" --tag "$(DS41H_TAG)" $(ARGS)
 
+release-ds41h-r12-cu130: # DS41H: incremental build, verify, then the gated push (in order)
+	@$(MAKE) build-ds41h-r12-cu130 && $(MAKE) push-ds41h-r12-cu130
+
+release-ds41h-r12-cu130-clean: # DS41H: cold release: fresh empty root, no seeding -> build -> gated push
+	@root="$(DS41H_RELEASE_ROOT)"; \
+	test -z "$$(ls -A "$$root" 2>/dev/null)" || \
+		{ echo "release root $$root is not empty; move it aside (it holds a previous release)"; exit 1; }; \
+	"$(DS41H_BUILDCTL)" --build-root "$$root" bootstrap && \
+	"$(DS41H_BUILDCTL)" --build-root "$$root" --jobs "$(DS41H_JOBS)" \
+		build --commit "$(DS41H_ENGINE_REF)" --tag "$(DS41H_IMAGE)" && \
+	"$(DS41H_BUILDCTL)" --build-root "$$root" receipt --tag "$(DS41H_IMAGE)" && \
+	id="$$(podman inspect --format '{{.Id}}' "$(DS41H_IMAGE)")" && \
+	podman push --digestfile "$$root/logs/push-digest-$(DS41H_TAG).txt" \
+		"$$id" "$(DS41H_REGISTRY)/$(DS41H_REPO):$(DS41H_TAG)" && \
+	"$(DS41H_DIR)/verify-harbor.py" --insecure-registry \
+		--image "$(DS41H_IMAGE)" --repo "$(DS41H_REPO)" --tag "$(DS41H_TAG)" && \
+	echo "registry digest: $$(cat "$$root/logs/push-digest-$(DS41H_TAG).txt")"
+
+clean-ds41h-r12-cu130: # DS41H: cleanup PREVIEW (add APPLY=1 to delete); never touches the release roots
+	@if [ "$(APPLY)" = "1" ]; then \
+		"$(DS41H_BUILDCTL)" --build-root "$(DS41H_BUILD_ROOT)" cache gc --apply; \
+	else \
+		"$(DS41H_BUILDCTL)" --build-root "$(DS41H_BUILD_ROOT)" cache gc; \
+		echo "(preview only; run with APPLY=1 to delete)"; \
+	fi
 
 # The completed 2026-11-11 artifact did NOT use the old OCI-directory relay.
 # This target is an intentional first-HF-publication entry point: an existing

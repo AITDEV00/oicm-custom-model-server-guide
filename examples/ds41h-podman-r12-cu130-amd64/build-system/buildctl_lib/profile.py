@@ -182,9 +182,15 @@ def resolve(repo: Path, overrides: dict[str, str] | None = None) -> dict:
     compile_affecting = {k: v for k, v in sw.items() if k in compile_names}
     runtime_only = {k: v for k, v in sw.items() if k not in compile_names}
 
-    sources = [{"path": str(envf), "sha256": _sha(envf)}]
+    # `rel` is repo-relative so a HOST-side staleness check can map it onto the engine checkout;
+    # `path` stays the in-container absolute path for the record.
+    sources = [{"path": str(envf), "rel": "deploy/h200/native.env", "sha256": _sha(envf)}]
     if cfg_path and cfg_path.is_file():
-        sources.append({"path": str(cfg_path), "sha256": _sha(cfg_path)})
+        try:
+            cfg_rel = cfg_path.relative_to(repo).as_posix()
+        except ValueError:
+            cfg_rel = str(cfg_path)
+        sources.append({"path": str(cfg_path), "rel": cfg_rel, "sha256": _sha(cfg_path)})
 
     x2 = capture_variants(repo)
     # The worktree is mounted into the container, where git refuses it (dubious ownership), so the
