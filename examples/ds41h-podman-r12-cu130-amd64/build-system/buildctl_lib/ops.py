@@ -748,28 +748,75 @@ def validate_payload(wt: Path, ctx: Path) -> list[str]:
 # state from the payload, which demoted every extension to a from-scratch JIT rebuild on each
 # cold start (observed live on 2026-12-15: ds41h_candidates, ds41h_sparse_decode, route2_ext,
 # moe_raw_ext and attn_dense_ext_pdl all rebuilt after mirror time, while the reference image
-# loads the same prebuilts instantly). The state is copied back from the worktree for exactly
-# the directories that staged a prebuilt .so.
+# loads the same prebuilts instantly). The CAS hit path materializes only the .so, so a FRESH
+# worktree carries no state at all; the state is then taken from a sibling worktree whose
+# extension sources are provably identical (git diff empty between the two engine commits).
 EXT_STATE_NAMES = ("build.ninja", ".ninja_deps", ".ninja_log")
 
 
-def _restore_ext_build_state(wt: Path, staged: Path) -> int:
+def _ext_ninja_sources(ninja: Path, sibling_root: Path) -> list[str]:
+    """The .cu/.cpp source paths a build.ninja compiles, repo-relative.
+
+    The compile ran inside the builder container, where the worktree is mounted at
+    /srv/ds41h/ds41h, so the paths carry that prefix (a host-side in-place build
+    carries the sibling worktree's own prefix instead)."""
+    rels = []
+    for ln in ninja.read_text(errors="ignore").splitlines():
+        for tok in ln.split():
+            if not tok.endswith((".cu", ".cpp", ".cc", ".c")) or tok.startswith("-"):
+                continue
+            t = tok.split("=", 1)[-1].strip("'\"")
+            if t.startswith("/srv/ds41h/ds41h/"):
+                rels.append(t[len("/srv/ds41h/ds41h/"):])
+            elif t.startswith(str(sibling_root)):
+                rels.append(Path(t).relative_to(sibling_root).as_posix())
+    return sorted(set(rels))
+
+
+def _restore_ext_build_state(p: config.Paths, wt: Path, staged: Path) -> int:
+    commit = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"],
+                            capture_output=True, text=True).stdout.strip()
+
+    def sources_unchanged(sibling: Path, sib_dir: Path) -> bool:
+        """This ext's build.ninja sources are byte-identical in the current commit (the gate is
+        per extension: the sibling tree also holds core C++ build dirs whose sources a serving
+        commit may legitimately change)."""
+        sib_commit = subprocess.run(["git", "-C", str(sibling), "rev-parse", "HEAD"],
+                                    capture_output=True, text=True).stdout.strip()
+        if not sib_commit or sib_commit == commit:
+            return True                                   # the worktree itself (first pass)
+        srcs = set(_ext_ninja_sources(sib_dir / "build.ninja", sibling))
+        if not srcs:
+            return False
+        diff = subprocess.run(["git", "-C", str(p.engine_repo), "diff", "--quiet",
+                               sib_commit, commit, "--", *sorted(srcs)],
+                              capture_output=True)
+        return diff.returncode == 0
+
     restored = 0
+    siblings = [wt] + [d for d in sorted(p.worktrees.iterdir(), key=lambda d: d.stat().st_mtime,
+                                         reverse=True) if d.is_dir() and d != wt]
     for so in staged.rglob("*.so"):
         rel = so.relative_to(staged).as_posix()
         if not rel.startswith("fpr/"):
             continue
-        wt_dir = wt / so.parent.relative_to(staged)
-        if not (wt_dir / "build.ninja").is_file():
-            continue                                  # not a ninja-built extension directory
-        for f in sorted(wt_dir.iterdir()):
-            if f.is_dir() or f.name == so.name:
+        if (so.parent / "build.ninja").is_file():
+            continue                                      # already complete (in-worktree build)
+        for sib in siblings:
+            sib_dir = sib / so.parent.relative_to(staged)
+            if not (sib_dir / "build.ninja").is_file():
                 continue
-            if f.name in EXT_STATE_NAMES or f.name.endswith(".o"):
-                dst = so.parent / f.name
-                if not dst.exists():
-                    shutil.copy2(f, dst)
-                    restored += 1
+            if not sources_unchanged(sib, sib_dir):
+                continue
+            for f in sorted(sib_dir.iterdir()):
+                if f.is_dir() or f.name == so.name or f.name.endswith(".so"):
+                    continue
+                if f.name in EXT_STATE_NAMES or f.name.endswith(".o"):
+                    dst = so.parent / f.name
+                    if not dst.exists():
+                        shutil.copy2(f, dst)
+                        restored += 1
+            break
     return restored
 
 
@@ -778,7 +825,7 @@ def stage_payload(p: config.Paths, commit: str) -> Path:
     shutil.rmtree(ctx, ignore_errors=True)
     wt = p.worktrees / commit[:12]
     _rsync(wt, ctx / "rootfs/srv/ds41h/ds41h")
-    state = _restore_ext_build_state(wt, ctx / "rootfs/srv/ds41h/ds41h")
+    state = _restore_ext_build_state(p, wt, ctx / "rootfs/srv/ds41h/ds41h")
     if state:
         print(f"stage: restored {state} ninja build-state file(s) next to the prebuilt extensions")
     _rsync(p.native_build, ctx / "rootfs/srv/ds41h/build/native")
