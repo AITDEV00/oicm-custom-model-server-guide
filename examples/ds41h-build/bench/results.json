@@ -1,32 +1,94 @@
 {
   "environment": {
     "host": "WSL2 Ubuntu 24.04, unchanged storage (/srv/podman)",
-    "cpus_visible": 12, "mem_total_gib": 45, "mem_available_gib_during_build": 28,
+    "cpus_visible": 12,
+    "mem_total_gib": 45,
+    "mem_available_gib_during_build": 28,
     "builder_image": "localhost/oicm/ds41h:builder-r12.1 (id c23bafa2c206)",
     "runtime_base": "localhost/oicm/ds41h:runtime-base-r12.1",
     "engine_commit": "07878ab4a91a2cf3ee20c252b835f3ed6182f347",
-    "cuda": "13.0.3", "torch": "2.13.0+cu130", "vllm": "0.32.0", "python": "3.12.15",
+    "cuda": "13.0.3",
+    "torch": "2.13.0+cu130",
+    "vllm": "0.32.0",
+    "python": "3.12.15",
     "arch": "sm_90a"
   },
   "baseline": {
     "source": "measured on this machine, previous Dockerfile pipeline",
-    "wall_seconds": 5700, "image_gb": 18.3,
+    "wall_seconds": 5700,
+    "image_gb": 18.3,
     "note": "~95 min: venv 13 min, prebuild_ext 1204 s, prebuild_native 2309 s, the rest assembly"
   },
   "measured": {
-    "noop_unchanged":            {"seconds": 0.26,  "compiler_invocations": 0, "container_started": false},
-    "cold_compile_warm_cas":     {"seconds": 28.96, "cas_hits": 83, "cas_builds": 0},
-    "full_compile_warm":         {"seconds": 20.11, "cas_hits": 277, "cas_builds": 3},
-    "cpp_edit_moe_decide":       {"seconds": 44.05, "phases": {"core": 32.3}, "other_phases_untouched": true},
-    "cuda_edit_pm_swiglu":       {"seconds": 23.36},
-    "script_only_edit_compile":  {"seconds": 0.27,  "compiler_invocations": 0},
-    "script_only_edit_package":  {"seconds": 19.24},
-    "package_unchanged_payload": {"seconds": 1.73},
-    "package_new_payload":       {"seconds": 6.32},
-    "verify":                    {"seconds": 11.14, "verdict": "PASS", "checks": 4},
-    "end_to_end_build":          {"seconds": 69.35, "compile": 35.3, "package": 21.8, "verify": 12.1, "verdict": "PASS"}
+    "noop_unchanged": {
+      "seconds": 0.26,
+      "compiler_invocations": 0,
+      "container_started": false
+    },
+    "cold_compile_warm_cas": {
+      "seconds": 28.96,
+      "cas_hits": 83,
+      "cas_builds": 0
+    },
+    "full_compile_warm": {
+      "seconds": 20.11,
+      "cas_hits": 277,
+      "cas_builds": 3
+    },
+    "cpp_edit_moe_decide": {
+      "seconds": 44.05,
+      "phases": {
+        "core": 32.3
+      },
+      "other_phases_untouched": true
+    },
+    "cuda_edit_pm_swiglu": {
+      "seconds": 23.36
+    },
+    "script_only_edit_compile": {
+      "seconds": 0.27,
+      "compiler_invocations": 0
+    },
+    "script_only_edit_package": {
+      "seconds": 19.24
+    },
+    "package_unchanged_payload": {
+      "seconds": 1.73
+    },
+    "package_new_payload": {
+      "seconds": 6.32
+    },
+    "verify": {
+      "seconds": 11.14,
+      "verdict": "PASS",
+      "checks": 4
+    },
+    "end_to_end_build": {
+      "seconds": 69.35,
+      "compile": 35.3,
+      "package": 21.8,
+      "verify": 12.1,
+      "verdict": "PASS"
+    },
+    "cold_build_independent_root": {
+      "detail": "~/ds41h-cold, empty CAS, empty ccache, empty native tree, no seed",
+      "wall_seconds": 1284.77,
+      "phases_rc0": 8,
+      "failures": 0,
+      "image": "localhost/oicm/ds41h:r12.1-cold",
+      "image_id": "de65d9132607",
+      "verify": "FAIL: moe_x2 missing (1 of 63 entries)",
+      "artifacts_compared": 72,
+      "artifacts_byte_identical": 7
+    },
+    "artifact_divergence_note": "65 of 72 artifacts differ from the image-derived set in embedded source-path strings only: identical size, identical symbol counts, and repeated cold builds of the same target are hash-identical. Deterministic toolchain, different source-path layout in the reference image."
   },
-  "speedup_vs_baseline": {"end_to_end": 82.2, "noop": 21900, "cpp_edit": 129.4, "cuda_edit": 244.0},
+  "speedup_vs_baseline": {
+    "end_to_end": 82.2,
+    "noop": 21900,
+    "cpp_edit": 129.4,
+    "cuda_edit": 244.0
+  },
   "not_measured": [
     "true cold build with an empty CAS and empty ccache (would require deleting caches; not done without authorization)",
     "GPU correctness / inference parity (no H200 available on this host)",
