@@ -335,7 +335,11 @@ RUN set -eux; \
     test -s "$R/build/c1_artifacts.json"; \
     while IFS= read -r so; do test -s "$so"; done < <(python3 -c 'import json,sys; [print(x["artifact"]) for x in json.load(open(sys.argv[1]))]' "$R/build/c1_artifacts.json"); \
     test "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$R/build/c1_artifacts.json")" -ge 3; \
-    echo "native artifacts: OK (six MoE extensions, agrs_pmws_c table + stamp $STAMP, C1 fast path $(python3 -c 'import json,sys; print(",".join(x["name"] for x in json.load(open(sys.argv[1]))))' "$R/build/c1_artifacts.json"))"
+    test -n "$(ls "$R/build/torch_extensions/ds41h_fp8_linear/"*.so 2>/dev/null)"; \
+    test -s "$R/engine/mixed_cxx/build/head_h1/fpr_mixed_head.so"; \
+    test -s "$R/engine/mixed_cxx/build/kernel_capture/kernel_capture_ext.so"; \
+    test -s "$R/engine/mixed_cxx/build/triton_replay/triton_replay_ext.so"; \
+    echo "native artifacts: OK (six MoE extensions, agrs_pmws_c table + stamp $STAMP, C1 fast path $(python3 -c 'import json,sys; print(",".join(x["name"] for x in json.load(open(sys.argv[1]))))' "$R/build/c1_artifacts.json"), fp8_linear, mixed head H1, capture/replay)"
 
 # ---------------------------------------------------------------------------
 # 8b. TRIM what the NATIVE layer leaves behind.
