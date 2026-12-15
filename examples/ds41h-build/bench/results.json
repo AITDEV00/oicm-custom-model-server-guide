@@ -75,13 +75,22 @@
       "wall_seconds": 1284.77,
       "phases_rc0": 8,
       "failures": 0,
-      "image": "localhost/oicm/ds41h:r12.1-cold",
-      "image_id": "de65d9132607",
-      "verify": "FAIL: moe_x2 missing (1 of 63 entries)",
+      "image": "localhost/r12.1-cold",
+      "image_id": "bd89f587c6b3",
+      "verify": "PASS (63 manifest entries, fused1/fused0 artifacts, moe_x2 present)",
       "artifacts_compared": 72,
-      "artifacts_byte_identical": 7
+      "artifacts_byte_identical": 7,
+      "payload_files": 4069,
+      "note": "first cold package failed on moe_x2; cause was the ext shard plan dropping it, fixed and repackaged"
     },
-    "artifact_divergence_note": "65 of 72 artifacts differ from the image-derived set in embedded source-path strings only: identical size, identical symbol counts, and repeated cold builds of the same target are hash-identical. Deterministic toolchain, different source-path layout in the reference image."
+    "artifact_divergence_note": "65 of 72 artifacts differ from the image-derived set in embedded source-path strings only: identical size, identical symbol counts, and repeated cold builds of the same target are hash-identical. Deterministic toolchain, different source-path layout in the reference image.",
+    "warm_payload_contamination": {
+      "warm_payload_files": 6511,
+      "cold_payload_files": 4069,
+      "warm_only_files": 2443,
+      "detail": "frontend_cxx/third_party/build/build (2376) and third_party/install/install (47): copy-into-itself residue that validate_payload allows because it sits inside a build dir",
+      "status": "open: needs a duplicate-segment rule inside build dirs"
+    }
   },
   "speedup_vs_baseline": {
     "end_to_end": 82.2,
