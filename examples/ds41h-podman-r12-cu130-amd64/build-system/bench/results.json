@@ -90,6 +90,32 @@
       "warm_only_files": 2443,
       "detail": "frontend_cxx/third_party/build/build (2376) and third_party/install/install (47): copy-into-itself residue that validate_payload allows because it sits inside a build dir",
       "status": "open: needs a duplicate-segment rule inside build dirs"
+    },
+    "final_release_cold_build": {
+      "detail": "fresh ~/ds41h-release, empty CAS+ccache, no seeding, production profile switches",
+      "wall_seconds": 1649.8,
+      "phases": {
+        "frontend": 42.6,
+        "xgr": 23.4,
+        "core": 70.8,
+        "nd": 43.2,
+        "ext": 640.1,
+        "native_ext": 550.0,
+        "moe": 126.7,
+        "c1": 153.0
+      },
+      "phases_rc0": 8,
+      "failures": 0,
+      "ext_targets": {
+        "planned": 32,
+        "completed": 32,
+        "failed": 0,
+        "never_ran": 0
+      },
+      "image": "localhost/oicm/ds41h:r12.1-final-h200x4-cu130-20261215-07878ab",
+      "image_id": "0a7c1ac4d467106c7028d7065d1f81171cc405a4726895dd931cb1bcefcc7fa1",
+      "verify": "PASS (12 exact production variants; uid 10000; read-only root; offline)",
+      "binary_comparison_vs_deployed_image": "60/66 PATH_METADATA_ONLY; 4 artifacts differ only by the reviewed fpr::core::Stats observability functions; 0 functions removed"
     }
   },
   "speedup_vs_baseline": {
