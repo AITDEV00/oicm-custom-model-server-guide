@@ -134,13 +134,60 @@ Verified: a concurrent `compile` is refused cleanly; the first build completes n
 | plan recomputing descriptors per target | partial: environment-level staleness now detected |
 | GPU correctness / tok/s | pending, no H200 on this host |
 
-### `moe_x2` — a real gap, not a solved one
+### `moe_x2` — root cause found and closed
 
-`prebuild_ext.py --list --async --moe-x2` prints it, but `--only moe_x2` matches **nothing** and
-exits after the banner. It therefore never built in the warm workspace *or* the cold one; every
-image that contains it got the file from the reference image. `fpr/engine/build/moe_x2/` holds a
-single hash-named artifact that only the reference build produced.
+The target was **never built** by this tool in any root. Root cause was in my enumerator, not
+upstream:
 
-Consequence: the cold-built image (`de65d9132607`) **fails** verification on exactly this one
-artifact — `63 entries, 62 present`, `MISSING moe_x2`. That failure is correct; it is the verifier
-doing its job on a gap I have not closed.
+```python
+if len(parts) == 2 and ...        # listing line for moe_x2:
+moe_x2                 (derived from the loaded module)   # six fields -> dropped
+```
+
+`--list` prints a placeholder destination for the one target whose artifact path is only knowable
+after it has loaded, so the exact-arity test deleted it from the shard plan. `--only <name>` is a
+silent no-op for a name absent from the plan and every shard still exits 0, so nothing ever
+reported the loss. The comment above the line described the placeholder; the code did not implement
+it.
+
+Fix: the test is `len(parts) >= 2` on the *name* shape. Enumerated count goes 31 → 32 with
+`moe_x2` present, and `tests/test_ext_plan.py` pins the parser (placeholder kept, bare word
+rejected, informational line rejected).
+
+Built on its own to prove it was never a toolchain problem:
+
+```
+$ prebuild_ext.py --async --moe-x2 --only moe_x2
+prebuild_ext: moe_x2   39.2 s  ok
+```
+
+The artifact is present in the rebuilt image and verification is now **PASS**:
+
+```
+verify: PASS bd89f587c6b3   (localhost/r12.1-cold)
+```
+
+Caveat worth stating: the ad-hoc build used the default `ENG_MOE_X2` switches, so it produced
+`x2_asc0_fastepi1_pre0_slds1_w81`, whereas the reference image carries
+`x2_l2p_w10_spol2_asc0_early_arr1_..._w8g21`. The compile is correct; the *variant* is chosen by the
+serving switches, and those must be set in the build environment to reproduce the production name.
+
+### Consequence: the two roots assemble different payloads
+
+| | cold | warm |
+|---|---|---|
+| payload files | 4069 | 6511 |
+| under `srv/ds41h/ds41h` | 3353 | 5795 |
+
+2 443 files exist **only** in the warm payload, and they are all the copy-into-itself residue:
+
+```
+frontend_cxx/third_party/build/build/...    2376
+frontend_cxx/third_party/install/install/...  47
+```
+
+`validate_payload()` allows anything inside a build directory, and those are inside
+`third_party/build`, so the duplicate level survives the gate. The cold root never had it because it
+was never rsynced into itself. The cold image is therefore the cleaner artifact; the warm image is
+the one carrying ~2 400 junk files. The gate needs a duplicate-segment rule that also applies
+inside build dirs.

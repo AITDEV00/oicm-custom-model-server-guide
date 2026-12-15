@@ -264,15 +264,15 @@ def ext_target_names() -> list[str]:
                           "--list", "--async", "--moe-x2"],
                          capture_output=True, text=True, cwd=str(PHYS), timeout=600)
     # The listing is "<name> <destination>". The destination is usually an absolute path, but a
-    # target whose artifact is only knowable after it is loaded prints a placeholder instead
-    # (`moe_x2` -> "(derived from the loaded module)"). Requiring a path silently dropped exactly
-    # that target: it never entered the plan, was never built, and every shard still reported
-    # success. So the filter is on the NAME shape; the driver also logs informational lines
-    # ("kv_manager: ...") to the same stream, and those carry a colon.
+    # target whose artifact is only knowable after it is loaded prints a six-word placeholder
+    # (`moe_x2  (derived from the loaded module)`). An exact `len(parts) == 2` test therefore dropped
+    # exactly that target: it never entered the plan, was never built, and every shard still
+    # reported success. So the test is `>= 2` on the NAME shape; the driver also logs informational
+    # lines ("kv_manager: ...") to the same stream, and those carry a trailing colon.
     names = []
     for ln in out.stdout.splitlines():
         parts = ln.split()
-        if len(parts) == 2 and parts[0].replace("_", "").isalnum() and not parts[0].endswith(":"):
+        if len(parts) >= 2 and parts[0].replace("_", "").isalnum() and not parts[0].endswith(":"):
             names.append(parts[0])
     return names
 
