@@ -29,18 +29,43 @@ from pathlib import Path
 BEGIN = "<<<BINCOMP_BEGIN>>>"
 END = "<<<BINCOMP_END>>>"
 
-# Addresses in SASS/text listings are positional, not semantic: a build in a different directory
-# shifts them without changing a single instruction. Same for code offsets in objdump.
-_ADDR = re.compile(r"\b0x[0-9a-fA-F]{4,}\b")
+# Addresses and small call/jump offsets are positional, not semantic: a build in a different
+# directory shifts them without changing a single instruction. Stripping ALL hex literals (the
+# >=4-digit rule left `0x12`-sized offsets alive, which made every pair "differ") and the
+# <symbol+0xNN> offsets objdump annotates call targets with.
+_ADDR = re.compile(r"\b0x[0-9a-fA-F]+\b")
+_SYMOFF = re.compile(r"(<[A-Za-z_$.][^+>]*\+0x[0-9a-fA-F]+>)")
 # Source-path spellings are the documented difference; they appear in SASS comments and in
 # .debug_str. Normalise both spellings to a canonical form so a path difference alone cannot
 # make code look different -- and record whether it was the ONLY difference.
 _PATH = re.compile(r"/[A-Za-z0-9_./-]+\.(cu|cpp|c|cuh|h|cc|hpp)\b")
 
 
+# objdump's own columns: the instruction address ("  4c8f2:") and a call target's literal
+# address ("call 12a9 <sym>") are both bare hex WITHOUT 0x. cuobjdump SASS prefixes each
+# instruction with /*0034*/.
+_INSN_ADDR = re.compile(r"^\s*[0-9a-f]+:\s*", re.M)
+_CALL_ADDR = re.compile(r"(?<![\w$.])(?:[0-9a-f]{2,16})(?=\s*<)")
+_SASS_ADDR = re.compile(r"/\*[0-9a-f]+\*/")
+# A RIP-relative operand (`0x2452f(%rip)`) points at a data-layout position; the symbolic
+# target objdump appends as a comment carries the identity that actually matters.
+_RIP = re.compile(r"0x[0-9a-fA-F]+\(%rip\)")
+_HDR = re.compile(r"^[^\n]*file format elf[^\n]*$", re.M)
+# Symbol-definition headers ("000000000001d000 <_init>:") carry the symbol's address.
+_SYMDEF = re.compile(r"^\s*[0-9a-f]+ (<.+>):\s*$", re.M)
+
+
 def _norm_text(text: str) -> str:
+    """Strip POSITION (addresses, offsets, source paths); keep semantics (mnemonics, registers,
+    immediates). A shifted build normalises equal; a changed constant or instruction does not."""
+    text = _SYMOFF.sub(lambda m: m.group(1).split("+")[0] + ">", text)
     text = _PATH.sub("<SRC>", text)
-    text = _ADDR.sub("<ADDR>", text)
+    text = _CALL_ADDR.sub("<ADDR>", text)
+    text = _INSN_ADDR.sub("", text)
+    text = _SASS_ADDR.sub("", text)
+    text = _RIP.sub("<RIP>(%rip)", text)
+    text = _HDR.sub("", text)
+    text = _SYMDEF.sub(r"\1:", text)
     return text
 
 
@@ -87,8 +112,9 @@ def classify(new_p: Path, ref_p: Path) -> dict:
     elf_ref = _run(["cuobjdump", "--list-elf", str(ref_p)])
     elf_eq = _norm_text(elf_new) == _norm_text(elf_ref)
 
-    d_new = _run(["objdump", "-d", str(new_p)])
-    d_ref = _run(["objdump", "-d", str(ref_p)])
+    # --no-show-raw-insn: the raw byte column encodes the same positional noise the operands do.
+    d_new = _run(["objdump", "-d", "--no-show-raw-insn", str(new_p)])
+    d_ref = _run(["objdump", "-d", "--no-show-raw-insn", str(ref_p)])
     host_eq = _norm_text(d_new) == _norm_text(d_ref)
     row["host"] = "TEXT_EQ" if host_eq else "TEXT_DIFF"
 
