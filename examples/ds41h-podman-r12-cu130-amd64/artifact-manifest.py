@@ -284,7 +284,9 @@ def main(argv: list[str]) -> int:
             rows.append(row)
             continue
         syms = symbols(p)
-        row.update(state="PRESENT", path=str(p), bytes=p.stat().st_size, sha256=sha256(p), arches=arches(p))
+        st = p.stat()
+        row.update(state="PRESENT", path=str(p), bytes=st.st_size, sha256=sha256(p), arches=arches(p),
+                   mtime=st.st_mtime)
         want = SYMBOLS.get(name)
         row["exported_symbols"] = syms[:40]
         if want:
@@ -294,6 +296,15 @@ def main(argv: list[str]) -> int:
                 bad.append(f"{name}: no exported symbol matching {want!r}")
         rows.append(row)
 
+    # A binary older than the header both sides include was not built from this tree:
+    # that is what a leftover 326/327 build looks like from the outside.
+    hdr = root / "fpr/core/src/core2b/nd_api.h"
+    hdr_mtime = hdr.stat().st_mtime if hdr.is_file() else 0.0
+    stale = [r["name"] for r in rows
+             if r.get("state") == "PRESENT" and hdr_mtime and r.get("mtime", 0) < hdr_mtime]
+    for name in stale:
+        bad.append(f"{name}: older than {hdr} (built before the current ND API header)")
+
     doc = {
         "generated_by": "artifact-manifest.py",
         "image": {"id": a.image_id, "oci_digest": a.image_digest, "labels": image_meta()},
@@ -302,6 +313,8 @@ def main(argv: list[str]) -> int:
                       "ENG_MOE_X2", "ENG_DG_FAST", "C1M_SRC", "C1M_BUILD", "C1M_WIDE_SRC",
                       "C1M_WIDE_BUILD", "ENG_HSDT", "HSDT_LANE_C1D", "FPR_CONFIG")},
         "native_api": api_versions(root),
+        "nd_api_header_mtime": hdr_mtime,
+        "stale_artifacts": stale,
         "artifacts": rows,
         "failures": bad,
     }
