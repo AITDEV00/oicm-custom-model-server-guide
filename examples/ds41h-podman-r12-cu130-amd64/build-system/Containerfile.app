@@ -11,6 +11,9 @@ FROM ${RUNTIME_BASE}
 COPY rootfs/app/    /app/
 COPY rootfs/srv/ds41h/ds41h/  /srv/ds41h/ds41h/
 COPY rootfs/srv/ds41h/build/  /srv/ds41h/build/
+# Per-release stamps: DS41H_COMMIT drives startup.sh's runtime-mirror reuse decision, so it must
+# name THIS payload's engine commit, never the inherited parent's.
+COPY rootfs/srv/ds41h/DS41H_COMMIT rootfs/srv/ds41h/DS41H_TAG rootfs/srv/ds41h/PREBUILT_SOS.txt /srv/ds41h/
 
 # Provenance travels with the image: the exact payload manifest and its digest.
 COPY payload-manifest.json /srv/ds41h/PAYLOAD_MANIFEST.json

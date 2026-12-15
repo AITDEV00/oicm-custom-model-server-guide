@@ -5,11 +5,11 @@
 # and that a restart reuses the prepared tree.
 #
 # WHAT IT REPRODUCES
-#   readOnlyRootFilesystem: true   -> podman --read-only
-#   runAsUser: 10000, runAsNonRoot -> --user 10000:0
+#   readOnlyRootFilesystem: true   -> podman --read-only --read-only-tmpfs=false
+#   runAsUser/Group 10000, nonroot -> --user 10000:10000 (plus a default-identity role)
 #   capabilities: drop [All]       -> --cap-drop=ALL
 #   allowPrivilegeEscalation false -> --security-opt no-new-privileges
-#   /tmp emptyDir                  -> a fresh tmpfs mounted at /tmp
+#   /tmp emptyDir (disk-backed)    -> a dedicated bind directory per role
 #   model PVC, read-only           -> -v <model>:/model:ro
 #
 # WHY IT RUNS startup.sh AND NOT A HAND-BUILT ENVIRONMENT
@@ -35,9 +35,9 @@ set -uo pipefail
 IMAGE=${1:-localhost/oicm/ds41h:r12-rofix-cu130-amd64}
 MODEL=${2:-}
 LOG_DIR=${LOG_DIR:-/tmp/ds41h-verify}
-SIZE=${TMPFS_SIZE:-32G}
 
 mkdir -p "$LOG_DIR"
+TEST_TMP_BASE="${TEST_TMP_BASE:-$LOG_DIR/tmp}"
 RUN_LOG="$LOG_DIR/run.log"
 : > "$RUN_LOG"
 
@@ -60,16 +60,84 @@ OICM_ENV="${OICM_INPUTS:-$SCRIPT_DIR/verify-oicm-inputs.env}"
 [ -f "$OICM_ENV" ] || fail "missing OICM-input fixture: $OICM_ENV"
 
 # Every role starts from the shipped entry point. The model is mounted read-only,
-# exactly like the PVC, and /tmp stays a fresh tmpfs.
+# exactly like the PVC, and /tmp is a dedicated disk-backed bind per role.
 run_role() {
     local role=$1 script=$2 log="$LOG_DIR/$1.log"
     say "--- role $role -> $log"
-    podman run --rm --read-only --user 10000:0 --cap-drop=ALL \
-        --security-opt no-new-privileges --tmpfs "/tmp:rw,size=$SIZE" \
+    rm -rf "$TEST_TMP_BASE/$role"; mkdir -p "$TEST_TMP_BASE/$role"
+    chmod 1777 "$TEST_TMP_BASE/$role"
+    podman run --rm --read-only --read-only-tmpfs=false --user 10000:10000 --cap-drop=ALL \
+        --security-opt no-new-privileges \
+        --tmpfs "/dev/shm:rw,size=${SHM_SIZE:-1g},mode=1777" \
+        -v "$TEST_TMP_BASE/$role:/tmp:rw" \
         -v "$MODEL:/model:ro" \
         --env-file <(MODEL=/model envsubst < "$OICM_ENV") \
         --entrypoint /bin/bash "$IMAGE" -c "$script" >"$log" 2>&1
 }
+
+# Role 0: the image's OWN configuration -- no --user, no --entrypoint override.
+# This is the exact production invocation shape; a non-executable entrypoint or
+# a wrong default identity fails HERE, before any overridden run can hide it.
+# (The 0644-startup.sh crash of r12.1-final-...-07878ab shipped because every
+# earlier role overrode the entrypoint.)
+say "--- role defaults (image OCI defaults: ENTRYPOINT + USER) -> $LOG_DIR/defaults.log"
+rm -rf "$TEST_TMP_BASE/defaults"; mkdir -p "$TEST_TMP_BASE/defaults"; chmod 1777 "$TEST_TMP_BASE/defaults"
+podman run --rm --read-only --read-only-tmpfs=false --cap-drop=ALL \
+    --security-opt no-new-privileges \
+    --tmpfs "/dev/shm:rw,size=${SHM_SIZE:-1g},mode=1777" \
+    -v "$TEST_TMP_BASE/defaults:/tmp:rw" \
+    -v "$MODEL:/model:ro" \
+    --env-file <(MODEL=/model envsubst < "$OICM_ENV") \
+    -e MODEL_DOWNLOAD_FOLDER=/model -e STARTUP_SKIP_CUDA_PROBE=1 -e STARTUP_STOP_AFTER=assert \
+    "$IMAGE" >"$LOG_DIR/defaults.log" 2>&1
+if [ $? -ne 0 ]; then
+    tail -20 "$LOG_DIR/defaults.log" | sed 's/^/    /'
+    fail "the image's own default entrypoint/user failed (see $LOG_DIR/defaults.log)"
+fi
+grep -q "writable assertion passed" "$LOG_DIR/defaults.log" \
+    || fail "default-identity startup did not pass the writable assertion"
+test -s /srv/ds41h/DS41H_COMMIT 2>/dev/null || true
+grade "the image's default ENTRYPOINT executes as its default USER and passes the writable assertion"
+
+# Identity and write policy, as the image's DEFAULT user and as the explicit
+# 10000:10000 the platform would inject. Both must hold the same contract.
+for VARIANT in default explicit; do
+    log="$LOG_DIR/identity-$VARIANT.log"
+    say "--- role identity-$VARIANT -> $log"
+    UARG=(); [ "$VARIANT" = explicit ] && UARG=(--user 10000:10000)
+    rm -rf "$TEST_TMP_BASE/identity"; mkdir -p "$TEST_TMP_BASE/identity"; chmod 1777 "$TEST_TMP_BASE/identity"
+    podman run --rm --read-only --read-only-tmpfs=false --cap-drop=ALL \
+        --security-opt no-new-privileges "${UARG[@]}" \
+        --tmpfs "/dev/shm:rw,size=${SHM_SIZE:-1g},mode=1777" \
+        -v "$TEST_TMP_BASE/identity:/tmp:rw" \
+        --entrypoint /bin/sh "$IMAGE" -c '
+echo "id: uid=$(id -u) gid=$(id -g) groups=$(id -G)"
+echo "passwd10000: $(getent passwd 10000)"
+echo "group10000: $(getent group 10000)"
+echo "stamp: $(cat /srv/ds41h/DS41H_COMMIT 2>/dev/null)"
+echo "inv: $(wc -l < /srv/ds41h/PREBUILT_SOS.txt 2>/dev/null) entries"
+for d in /app /srv/ds41h /etc /usr /var /opt /home/runner /model; do
+    if (echo x > "$d/.wtest") 2>/dev/null; then echo "WRITE-SUCCEEDED $d"; rm -f "$d/.wtest"
+    else echo "denied $d"; fi
+done
+echo t > /tmp/.wtest && echo "writable /tmp" || echo "TMP-NOT-WRITABLE"
+echo s > /dev/shm/.wtest && echo "writable /dev/shm" || echo "SHM-NOT-WRITABLE"
+' >"$log" 2>&1 || fail "identity probe failed ($VARIANT)"
+    # One line: "id: uid=10000 gid=10000 groups=10000" -- groups must be exactly 10000, so a
+    # lingering GID-0 membership cannot hide.
+    grep -qE "^id: uid=10000 gid=10000 groups=10000$" "$log" \
+        || fail "$VARIANT: identity is not exactly uid=10000 gid=10000 groups=10000: $(grep '^id:' "$log")"
+    grep -q "runner:x:10000:10000" "$log" || fail "$VARIANT: passwd entry is not runner:x:10000:10000"
+    grep -q "runner:x:10000" "$log" || fail "$VARIANT: no runner group at GID 10000"
+    if grep -q "WRITE-SUCCEEDED" "$log"; then fail "$VARIANT: a read-only path accepted a write: $(grep WRITE-SUCCEEDED "$log")"; fi
+    for d in /app /srv/ds41h /etc /usr /var /opt /home/runner /model; do
+        grep -q "denied $d" "$log" || fail "$VARIANT: $d did not deny a write"
+    done
+    grep -q "writable /tmp" "$log" || fail "$VARIANT: /tmp is not writable"
+    grep -q "writable /dev/shm" "$log" || fail "$VARIANT: /dev/shm is not writable"
+    sed 's/^/    /' "$log"
+done
+grade "identity runner:10000:10000 (default and explicit); writes denied outside /tmp and /dev/shm"
 
 # Shared preamble: run the REAL startup up to and including its assertion, then
 # adopt the environment serve_fpr.sh would give the loader process.
@@ -158,8 +226,10 @@ set -a
 set +a
 for kv in ${NATIVE_SW:-}; do export "$kv"; done
 echo "NATIVE_SW=$NATIVE_SW"
-echo "MOUNT_PROOF: /tmp must be the emulated emptyDir (tmpfs), not the image"
-df -T /tmp | tail -1
+echo "MOUNT_PROOF: /tmp must be the emulated disk-backed emptyDir, not the image root"
+findmnt -n -o SOURCE,FSTYPE /tmp
+[ "$(findmnt -n -o SOURCE /)" != "$(findmnt -n -o SOURCE /tmp)" ] && echo "TMP_IS_DEDICATED"
+stat -f -c "shm:%T" /dev/shm
 "$VIRTUAL_ENV/bin/python" /app/verify-loaders.py --passes 2 --cross-process \
     --fingerprint /tmp/ds41h/fingerprint.json
 '
@@ -171,8 +241,10 @@ fi
 grep -E "^(ok |LOAD |NATIVE_SW=|MOUNT_PROOF|     \[|Filesystem|     components enabled=|note |required engine loaders)" "$LOG_DIR/loaders.log" | sed 's/^/    /'
 grep -q "all required loaders loaded from the writable tree; no failures" "$LOG_DIR/loaders.log" \
     || fail "verify-loaders.py did not report success"
-grep -q "tmpfs" "$LOG_DIR/loaders.log" \
-    || fail "the loaders role did not run on a tmpfs /tmp; the emulated mount is not proven"
+grep -q "TMP_IS_DEDICATED" "$LOG_DIR/loaders.log" \
+    || fail "the loaders role ran on the image root /tmp, not a dedicated mount"
+grep -q "shm:tmpfs" "$LOG_DIR/loaders.log" \
+    || fail "/dev/shm is not a tmpfs mount; the Engram host-table precondition is not proven"
 grep -q "required engine loaders for this switch set: " "$LOG_DIR/loaders.log" \
     || fail "verify-loaders.py did not derive the required loader set from NATIVE_SW"
 if grep -qiE "keeping stock|extension unavailable|stock FlashMLA" "$LOG_DIR/loaders.log"; then

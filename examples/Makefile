@@ -215,8 +215,8 @@ DS41H_IMAGE      ?= localhost/oicm/ds41h:$(DS41H_TAG)
 DS41H_RELEASE_ROOT ?= $(HOME)/ds41h-release
 
 .PHONY: doctor-ds41h-r12-cu130 bootstrap-ds41h-r12-cu130 plan-ds41h-r12-cu130 \
-	build-ds41h-r12-cu130 verify-ds41h-r12-cu130 push-ds41h-r12-cu130 \
-	verify-ds41h-r12-cu130-harbor release-ds41h-r12-cu130 \
+	build-ds41h-r12-cu130 verify-ds41h-r12-cu130 verify-oicm-ds41h-r12-cu130 \
+	push-ds41h-r12-cu130 verify-ds41h-r12-cu130-harbor release-ds41h-r12-cu130 \
 	release-ds41h-r12-cu130-clean clean-ds41h-r12-cu130
 
 doctor-ds41h-r12-cu130: # DS41H: host, images, profile and cache diagnostics
@@ -232,7 +232,10 @@ build-ds41h-r12-cu130: # DS41H: incremental compile -> profile -> package -> ver
 	@"$(DS41H_BUILDCTL)" --build-root "$(DS41H_BUILD_ROOT)" --jobs "$(DS41H_JOBS)" \
 		build --commit "$(DS41H_ENGINE_REF)" --tag "$(DS41H_IMAGE)"
 
-verify-ds41h-r12-cu130: # DS41H: verify the final image (exact variants, ABI, deployment uid)
+verify-oicm-ds41h-r12-cu130: # DS41H: OICM runtime contract (identity, read-only root, real startup path)
+	@"$(DS41H_BUILDCTL)" --build-root "$(DS41H_BUILD_ROOT)" verify --tag "$(DS41H_IMAGE)"
+
+verify-ds41h-r12-cu130: # DS41H: verify the final image (exact variants, ABI, OICM contract, deployment uid)
 	@"$(DS41H_BUILDCTL)" --build-root "$(DS41H_BUILD_ROOT)" verify --tag "$(DS41H_IMAGE)"
 
 push-ds41h-r12-cu130: # DS41H: push the VERIFIED immutable image ID; gate refuses stale/FAIL receipts
