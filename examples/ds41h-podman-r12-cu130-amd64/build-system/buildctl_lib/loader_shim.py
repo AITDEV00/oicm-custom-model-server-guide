@@ -1,7 +1,6 @@
 """Patch torch's extension loader so every load() goes through the CAS first.
 
-Why patch instead of rewriting the build scripts: `prebuild_ext.py`, `prebuild_native.py`,
-`prebuild-fused.sh` and `prebuild-served.sh` each call the layers' own `load()` with the exact
+Why patch instead of rewriting the build scripts: `prebuild_ext.py`, `prebuild_native.py` and the phase drivers each call the layers' own `load()` with the exact
 arguments production uses. Rewriting them would change what is built. Wrapping `load()` keeps
 the semantics and adds two things:
 

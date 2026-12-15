@@ -1,3 +1,0 @@
-        tmp = f"{p}.tmp{os.getpid()}"
-        torch.save(obj, tmp)
-        os.replace(tmp, p)

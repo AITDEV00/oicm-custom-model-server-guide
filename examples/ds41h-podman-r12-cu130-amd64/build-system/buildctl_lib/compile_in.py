@@ -573,7 +573,7 @@ def phase_native_ext(env: dict[str, str]) -> dict:
 
 
 def phase_moe(env: dict[str, str]) -> dict:
-    """The production-MoE family, as prebuild-fused.sh builds it -- without deleting anything.
+    """The production-MoE family, in the composition the served unfused profile loads.
 
     Each module is asked for its own artifact path. The `build()` wrappers of this family return
     None (they exist for `python -m` use), so the path has to come from `ext()`; assuming

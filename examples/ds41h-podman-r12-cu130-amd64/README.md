@@ -29,10 +29,10 @@ the build. Building from `main` is impossible: no `checkout main` exists.
 
 R7 deleted `ds41h/kernels/moe_route.cu` while leaving both its consumers
 (`pm_fused.ext()` and `prod_moe_ext.ext()`). `patches/moe-source/moe_route.cu`
-restores the exact compatible upstream source. `Dockerfile.moe-source-fix`
-pins the previously serving image as its base and forces fresh compilation
-and import of both consumer extensions, without a GPU. `verify-loaders.py`
-must not skip the default PM-fused route if the source is absent.
+restores the exact compatible upstream source; `buildctl apply_overlays()`
+copies it into every worktree before compiling, and `verify-moe-sources.py`
+refuses a tree without it. `verify-loaders.py` must not skip the default
+PM-fused route if the source is absent.
 
 See [BUILD-STATUS.md](BUILD-STATUS.md) for the current validation state. These
 are compile/import and startup tests, not numerical-correctness proof.
@@ -44,16 +44,19 @@ current immutable image, the live H200 acceptance state, local test results,
 the patch-overlay workflow, and the failure recovery playbook.
 
 ```bash
-make build-ds41h-r12-cu130
-make verify-ds41h-r12-cu130            # offline: commit pin, versions, artifacts, syntax
-make build-ds41h-r12-overlay           # fast harness/Python patch on a preserved base
-make push-ds41h-r12-overlay            # direct Harbor push over the corporate network
-make verify-ds41h-r12-overlay-harbor   # verify config digest and every diff_id
+make -C examples doctor-ds41h-r12-cu130        # host, images, profile, caches
+make -C examples build-ds41h-r12-cu130          # incremental compile -> package -> verify
+make -C examples verify-ds41h-r12-cu130         # exact-variant verification of the final image
+make -C examples push-ds41h-r12-cu130           # verified push of the immutable image ID
+make -C examples verify-ds41h-r12-cu130-harbor  # registry manifest + config diff_ids vs local
+# or, both in order:
+make -C examples release-ds41h-r12-cu130
 ```
 
-The optional MinIO relay is an off-site recovery tool. It is not the normal
-publication route over the corporate network. Set a new immutable tag and
-`DS41H_BASE` for every overlay. Read the returned manifest digest before deploy.
+`release-ds41h-r12-cu130-clean` performs the cold release: a fresh isolated
+build root with empty CAS/ccache and no binary seeding. The normal `build`
+target is incremental (a no-op rebuild takes well under a second); only the
+clean release pays the full cold-build cost, by design.
 
 The historical full-build target is `…/mlops/mlops-serving/ds41h:r12-cu130-amd64`.
 The current corrected image uses `r12-rofix-inputs-20261209-cu130-amd64` with

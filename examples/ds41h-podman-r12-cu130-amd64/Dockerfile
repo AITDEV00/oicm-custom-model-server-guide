@@ -1,4 +1,15 @@
 # =============================================================================
+# BOOTSTRAP-PROVENANCE RECIPE -- NOT the release build path.
+#
+# This file produced the validated parent image
+#   localhost/oicm/ds41h:r12.1-cu130-amd64 (1d6caa36329d)
+# that `buildctl bootstrap` derives runtime-base-r12.1 from. It is retained
+# because it is the only from-scratch recipe for that parent; the normal
+# workflow is `make -C examples build-ds41h-r12-cu130`, which never runs it.
+# Its retired overlay/fix variants (Dockerfile.overlay, *-fix, overlay_patch.py)
+# live in Git history.
+# =============================================================================
+# =============================================================================
 # OICM serving image for ds41h R12 (DeepSeek-V4.1-Flash, 4x H200 NVL).
 #
 # ds41h is NOT SGLang and NOT stock vLLM. It is a native C++/CUDA serving stack
