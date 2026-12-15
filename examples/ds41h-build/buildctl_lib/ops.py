@@ -326,6 +326,41 @@ def _outputs_state(p: config.Paths, wt: Path) -> tuple[list[str], dict[str, list
     return sorted(out), out
 
 
+def digest_parts(p: config.Paths, wt: Path) -> dict[str, str]:
+    """Every input that can change a compiled artifact's bytes.
+
+    The source tree alone is not enough: swapping the builder image, editing a build script that
+    chooses flags, or bumping the dependency lock all change what a rebuild would produce, and none
+    of them touches the worktree. Each contributor is hashed separately so a miss explains itself.
+    """
+    lock = PKG / "lock/dependencies.lock.json"
+    lib = PKG / "buildctl_lib"
+    h = cas_mod.sha256_file
+    prof = config.resolve_profile(p)
+    return {
+        "sources": _tree_digest(wt),
+        "builder_image": image_id("localhost/oicm/ds41h:builder-r12.1"),
+        "runtime_base": image_id("localhost/oicm/ds41h:runtime-base-r12.1"),
+        "dependency_lock": h(lock) if lock.is_file() else "",
+        # The build system itself: a change to how targets are compiled or keyed invalidates the
+        # claim that the outputs are current.
+        "orchestrator": cas_mod.key_of({f.name: h(f) for f in sorted(lib.glob("*.py"))}),
+        "containerfiles": cas_mod.key_of({f.name: h(f) for f in sorted(PKG.glob("Containerfile*"))}),
+        "profile": cas_mod.key_of({"native_sw": prof.native_sw, "fpr_flags": prof.fpr_flags,
+                                   "fpr_config": prof.fpr_config}),
+        "native_api": str(json.loads(lock.read_text())["build"]["native_api"]) if lock.is_file() else "",
+    }
+
+
+def environment_fingerprint(p: config.Paths, wt: Path) -> str:
+    return cas_mod.key_of(digest_parts(p, wt))
+
+
+def _fingerprint_diff(old: dict, new: dict) -> str:
+    changed = [k for k in new if old.get(k) != new[k]]
+    return ", ".join(changed) if changed else "record written by an older version"
+
+
 def noop_check(p: config.Paths, commit: str) -> tuple[bool, str]:
     """True when the previous successful compile of this exact input state is still on disk."""
     state_p = p.root / "state" / "last-compile.json"
@@ -340,9 +375,9 @@ def noop_check(p: config.Paths, commit: str) -> tuple[bool, str]:
     wt = p.worktrees / commit[:12]
     if not (wt / ".git").exists():
         return False, "worktree missing"
-    digest = _tree_digest(wt)
-    if digest != state.get("digest"):
-        return False, "sources or profile changed"
+    if environment_fingerprint(p, wt) != state.get("digest"):
+        return False, "build environment changed: " + _fingerprint_diff(
+            state.get("parts", {}), digest_parts(p, wt))
     missing = [f for f, meta in state.get("outputs", {}).items() if not Path(f).is_file()]
     if missing:
         return False, f"{len(missing)} output(s) deleted (e.g. {Path(missing[0]).name})"
@@ -359,7 +394,9 @@ def record_compile(p: config.Paths, commit: str) -> None:
     state_p = p.root / "state" / "last-compile.json"
     state_p.parent.mkdir(parents=True, exist_ok=True)
     tmp = state_p.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"commit": commit, "digest": _tree_digest(wt), "outputs": outputs,
+    parts = digest_parts(p, wt)
+    tmp.write_text(json.dumps({"commit": commit, "digest": environment_fingerprint(p, wt),
+                               "parts": parts, "outputs": outputs,
                                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, indent=2))
     tmp.replace(state_p)
 
@@ -434,7 +471,10 @@ def cmd_compile(p: config.Paths, args) -> int:
 
 # --------------------------------------------------------------------------- package
 EXCLUDES = ["*.o", "*.obj", "*.ninja", ".ninja_deps", ".ninja_log", "__pycache__/", "*.pyc", "*.ptx",
-            ".git/", "*.log", "*.safetensors", "*.bin", "third_party/dl/"]
+            # `.git` is a DIRECTORY in a clone and a FILE in a worktree; the slash form misses the
+            # file, so the worktree pointer was being copied into the image.
+            ".git", ".git/", ".gitignore", ".gitattributes",
+            "*.log", "*.safetensors", "*.bin", "third_party/dl/"]
 
 
 def _rsync(src: Path, dst: Path, extra: list[str] | None = None) -> None:
@@ -444,6 +484,72 @@ def _rsync(src: Path, dst: Path, extra: list[str] | None = None) -> None:
         cmd += ["--exclude", e]
     cmd += [str(src) + "/", str(dst) + "/"]
     run(cmd, log=config.build_root() / "logs" / "rsync.log")
+
+
+def _duplicated_segment(rel: str) -> str:
+    """`fpr/kernels/kernels/...` or `build/native/native/...`: a directory copied into itself."""
+    parts = rel.split("/")
+    for i in range(len(parts) - 1):
+        if parts[i] == parts[i + 1] and parts[i] not in ("", "."):
+            return "/".join(parts[: i + 2])
+    return ""
+
+
+# Files `apply_overlays` supplies because upstream deleted them without removing their loaders.
+# They are real sources but are not in git, so the tracked-file test cannot vouch for them.
+OVERLAY_PATHS = {"ds41h/kernels/moe_route.cu"}
+
+
+def validate_payload(wt: Path, ctx: Path) -> list[str]:
+    """Fail if the staged payload carries something that is neither tracked nor generated.
+
+    The payload is assembled by copying the worktree, so anything a build left behind ships. Three
+    such things did: a `fpr/kernels/kernels` tree (53 MB of stale objects), a `build/native/native`
+    tree (68 MB), and a worktree `.git` pointer. None is in the reference image. This gate makes a
+    repeat impossible to miss.
+
+    The rule is about origin, not extension: tracked files and anything inside a build directory is
+    generated content and is fine (build dirs legitimately hold generated .cu/.h sources and
+    `prebuilt.env`); everything else must be accounted for.
+    """
+    import subprocess
+
+    tracked: set[str] = set()
+    out = subprocess.run(["git", "-C", str(wt), "ls-files", "-z"], capture_output=True, text=True)
+    if out.returncode == 0:
+        tracked = {f for f in out.stdout.split("\0") if f}
+
+    BUILD_PARTS = ("build", "torch_extensions", "install")
+    strays: list[str] = []
+    for f in ctx.rglob("*"):
+        if not f.is_file():
+            continue
+        rel = f.relative_to(ctx).as_posix()
+        if not rel.startswith("rootfs/"):
+            continue
+        rel = rel[len("rootfs/"):]
+        if rel.startswith("app/"):
+            continue                                  # wrapper-owned launchers
+        for prefix in ("srv/ds41h/ds41h/", "srv/ds41h/"):
+            if rel.startswith(prefix):
+                rel = rel[len(prefix):]
+                break
+        if rel in tracked or rel in OVERLAY_PATHS:
+            continue
+        if rel.startswith(".git") or rel.endswith(".pyc") or "__pycache__" in rel:
+            continue
+        # Vendored dependencies keep their upstream layout, which legitimately repeats a segment
+        # (googletest/googletest). Check them before the duplication heuristic, or it flags them.
+        if "/xgrammar-" in "/" + rel or rel.startswith("xgrammar-") or "/third_party/" in "/" + rel:
+            continue
+        dup = _duplicated_segment(rel)
+        if dup:
+            strays.append(f"{rel}  (duplicated segment: {dup})")
+            continue
+        if any(seg in BUILD_PARTS or seg.startswith(("build_", "build-")) for seg in rel.split("/")[:-1]):
+            continue
+        strays.append(rel)
+    return sorted(strays)
 
 
 def stage_payload(p: config.Paths, commit: str) -> Path:
@@ -489,6 +595,15 @@ def cmd_package(p: config.Paths, args) -> int:
     # The base is part of the image identity: a new dependency image must not be papered over by a
     # payload record produced against the previous one.
     key = payload_key(ctx, extra={"runtime_base": image_id("localhost/oicm/ds41h:runtime-base-r12.1")})
+    strays = validate_payload(p.worktrees / commit[:12], ctx)
+    if strays:
+        print(f"package: REFUSING -- {len(strays)} staged file(s) are neither tracked nor generated:",
+              file=sys.stderr)
+        for r in strays[:10]:
+            print(f"        {r}", file=sys.stderr)
+        print("      remove them from the worktree, or teach validate_payload what they are",
+              file=sys.stderr)
+        return 3
     record = p.payload / f"built-{key[:12]}.json"
     print(f"package: payload {key[:12]} ({json.loads((ctx / 'payload-manifest.json').read_text())['count']} files)")
     if record.is_file() and not args.force:

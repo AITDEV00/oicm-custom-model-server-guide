@@ -21,56 +21,69 @@ signal here comes from the hash proof above, not from the clock.
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from pathlib import Path
 
 from . import config
 from .ops import image_exists, image_id, podman, run
 
-# Trees that hold compiled output. Everything else in the image is source and is compared, never
-# copied: a source tree taken from an image would silently revert the worktree to that commit.
-OUTPUT_TREES = [
-    "fpr/kernels",
-    "fpr/engine/build",
-    "fpr/core/build_py",
-    "fpr/build",
-    "frontend_cxx/build",
-    "frontend_cxx/third_party/install",
-    "frontend_cxx/third_party/build",
-    "packages/nd/fpr/core/src/nd",
-    ".torch_ext",
-]
-
-# Never compiled, so a difference here cannot make a copied artifact stale.
-NOT_COMPILED = (
-    ".py", ".md", ".sh", ".env", ".json", ".txt", ".yaml", ".yml", ".toml", ".cfg", ".ini",
-    ".gitignore", ".example",
+# Seeding copies COMPILED ARTIFACTS ONLY. It must never copy a source file: a tree-level allowlist
+# (`fpr/kernels`, `packages/nd/fpr/core/src/nd`, ...) treats real .cu/.cpp files as build output,
+# which means (a) an edited kernel is invisible to the equivalence check and (b) restoring the image
+# would overwrite the worktree's own source with the image's older copy. Both are silent corruption.
+#
+# So the rule is inverted: a path is seedable only if it is a binary artifact AND sits inside a
+# build-state directory. Everything else -- every .cu, .cpp, .h, .py, .sh, .env, .json -- is an
+# input, is compared, and is never written.
+ARTIFACT_SUFFIXES = (".so", ".a", ".o", ".cubin", ".ptx", ".fatbin")
+STATE_NAMES = ("build.ninja", ".ninja_deps", ".ninja_log", ".buildctl-deps")
+BUILD_DIR_PARTS = ("build", "torch_extensions", "install")
+SOURCE_SUFFIXES = (
+    ".cu", ".cuh", ".cpp", ".cxx", ".cc", ".c", ".h", ".hh", ".hpp", ".hxx", ".in",
+    ".py", ".pyi", ".sh", ".bash", ".env", ".json", ".yaml", ".yml", ".toml", ".cfg", ".ini",
+    ".txt", ".md", ".rst", ".cmake", ".mk", ".make", ".patch", ".diff", ".ld", ".def",
+    ".s", ".asm", ".inc", ".frag", ".proj", ".gitignore", ".example", ".lock",
 )
 
 
-# Output trees are *results*, not inputs: they are about to be replaced by the seeded copies, so a
-# difference inside them cannot make a copied artifact stale. The stamp file records which pinned
-# third-party sources produced that tree and is rewritten by `compile`.
-OUTPUT_PREFIXES = tuple("./" + t.rstrip("/") + "/" for t in OUTPUT_TREES) + (
-    "./frontend_cxx/third_party/.buildctl-deps",)
+def _is_source_like(rel: str) -> bool:
+    return rel.endswith(SOURCE_SUFFIXES)
+
+
+def _in_build_dir(rel: str) -> bool:
+    parts = rel.strip("./").split("/")
+    for part in parts[:-1]:
+        if part in BUILD_DIR_PARTS or part.startswith("build_") or part.startswith("build-"):
+            return True
+    return False
+
+
+def seedable(rel: str) -> bool:
+    """True only for a compiled artifact or its build bookkeeping. Never for a source file."""
+    if _is_source_like(rel):
+        return False
+    if not _in_build_dir(rel):
+        return False
+    base = rel.rsplit("/", 1)[-1]
+    return rel.endswith(ARTIFACT_SUFFIXES) or base in STATE_NAMES
 
 
 def _is_output(rel: str) -> bool:
-    return rel.startswith(OUTPUT_PREFIXES)
+    return seedable(rel)
 
 
 def _is_compiled_input(rel: str) -> bool:
-    if _is_output(rel):
+    """A file whose difference invalidates a copied artifact.
+
+    Conservative on purpose: anything that is not seedable counts as an input, including the build
+    scripts and .env files that choose compiler flags, and vendored tarballs. Being over-strict
+    costs a rebuild; being under-strict ships a stale kernel.
+    """
+    if seedable(rel):
         return False
     if "__pycache__" in rel or rel.endswith(".pyc"):
         return False
-    base = rel.rsplit("/", 1)[-1]
-    for shell in (".sh",):
-        if base.endswith(shell):
-            return False
-    for ext in NOT_COMPILED:
-        if base.endswith(ext):
-            return False
     return True
 
 
@@ -156,51 +169,56 @@ def cmd_seed(p: config.Paths, args) -> int:
         return 1
     print(f"seed: source closure identical ({len(img)} files); every artifact is reusable")
 
-    # Copy the compiled-output trees. mtimes are preserved first so the record of what came from
-    # where survives, then raised above the inputs.
-    trees = " ".join(f"/srv/ds41h/ds41h/{t}" for t in OUTPUT_TREES)
-    native = "/srv/ds41h/build/native"
+    # Ask the image for the exact list of seedable artifacts, then copy only those. Tarring whole
+    # directories would carry sources along with the binaries.
+    listing = p.tmp / "seed-artifacts.txt"
+    p.tmp.mkdir(parents=True, exist_ok=True)
     script = (
-        "set -e; "
-        f"for t in {trees} {native}; do "
-        "  [ -e \"$t\" ] || continue; "
-        "  rel=${t#/srv/ds41h/}; "
-        "  mkdir -p \"/out/ds41h/$(dirname \"$rel\")\"; "
-        "  cp -a \"$t\" \"/out/ds41h/$rel\" 2>/dev/null || true; "
-        "done; "
-        "echo seeded"
+        "cd /srv/ds41h || exit 1; "
+        "find ds41h/build/native ds41h/ds41h/fpr ds41h/ds41h/frontend_cxx "
+        "ds41h/ds41h/packages ds41h/ds41h/.torch_ext -type f \\( "
+        "-name '*.so' -o -name '*.a' -o -name '*.o' -o -name '*.cubin' -o -name '*.ptx' "
+        "-o -name '*.fatbin' -o -name 'build.ninja' -o -name '.ninja_deps' "
+        "-o -name '.ninja_log' -o -name '.buildctl-deps' \\) 2>/dev/null > /out/seed-artifacts.txt"
     )
-    p.srv.mkdir(parents=True, exist_ok=True)
     podman("run", "--rm", "--user", "0", "--entrypoint", "/bin/bash",
-           "-v", f"{p.srv}:/out:z", image, "-c", script, log=p.logs / "seed.log")
+           "-v", f"{p.tmp}:/out:z", image, "-c", script, log=p.logs / "seed-list.log")
 
-    # Install the seeded trees into the worktree / build root.
+    def target_for(rel: str) -> Path:
+        if rel.startswith("ds41h/build/native/"):
+            return p.native_build / rel[len("ds41h/build/native/"):]
+        return wt / rel[len("ds41h/ds41h/"):]
+
+    wanted = [ln.strip() for ln in listing.read_text().splitlines() if ln.strip()]
+    # Never seed something the rules above call a source, even if the image listing disagrees.
+    wanted = [r for r in wanted
+              if seedable("./" + (r.split("/", 1)[1] if r.startswith("ds41h/ds41h/") else r))]
+    print(f"seed: {len(wanted)} artifact files selected (no source file is copied)")
+
+    stage = p.tmp / "seed-stage"
+    shutil.rmtree(stage, ignore_errors=True)
+    stage.mkdir(parents=True)
+    (stage / "files.txt").write_text("\n".join(wanted) + "\n")
+    podman("run", "--rm", "--user", "0", "--entrypoint", "/bin/bash",
+           "-v", f"{stage}:/out:z", image, "-c",
+           "cd /srv/ds41h && tar -cf - --files-from=/out/files.txt 2>/dev/null | tar -xf - -C /out",
+           log=p.logs / "seed-copy.log")
+
     now = time.time() + 1.0
-    seeded: list[Path] = []
-    for t in OUTPUT_TREES:
-        src = p.srv / "ds41h/ds41h" / t if t != ".torch_ext" else p.srv / "ds41h/ds41h" / t
-        if not src.exists():
+    restored = 0
+    for rel in wanted:
+        srcf = stage / rel
+        if not srcf.is_file():
             continue
-        dst = wt / t if t != ".torch_ext" else wt / t
+        dst = target_for(rel)
         dst.parent.mkdir(parents=True, exist_ok=True)
-        run(["rsync", "-a", f"{src}/", f"{dst}/"], log=p.logs / "seed-rsync.log")
-        seeded.append(dst)
-    native_src = p.srv / "ds41h/build/native"
-    if native_src.is_dir():
-        p.native_build.parent.mkdir(parents=True, exist_ok=True)
-        run(["rsync", "-a", f"{native_src}/", f"{p.native_build}/"], log=p.logs / "seed-rsync.log")
-        seeded.append(p.native_build)
-
-    # Raise output mtimes above the inputs: Ninja compares mtimes, and the hash proof above is what
-    # makes that sound here.
-    raised = 0
-    for root in seeded:
-        for f in root.rglob("*"):
-            if f.is_file() or f.is_symlink():
-                import os
-                os.utime(f, (now, now))
-                raised += 1
-    print(f"seed: restored {len(seeded)} trees, {raised} files marked current")
+        shutil.copyfile(srcf, dst)
+        shutil.copymode(srcf, dst)
+        import os
+        os.utime(dst, (now, now))       # Ninja compares mtimes; the hash proof above makes it sound
+        restored += 1
+    shutil.rmtree(stage, ignore_errors=True)
+    print(f"seed: restored {restored} artifact files, 0 source files touched")
 
     # Drop target dirs that a deleted/renamed source left behind: they would otherwise be packaged.
     stale = [d for d in (wt / "fpr/kernels").glob("build*") if not (d / "build.ninja").is_file()]
