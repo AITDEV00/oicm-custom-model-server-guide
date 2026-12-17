@@ -1,133 +1,57 @@
 # Custom Model Server Examples
 
-## Prerequisites
+Each directory holds one OICM image recipe (Dockerfile + startup harness) and its
+build/delivery targets in `Makefile`. Check the Makefile first: `make help`.
 
-- `make` or `cmake`
-- `docker` runtime
-- internet connection
+Prerequisites: `make`, `podman` (rootless), registry credentials in the existing
+config (`custom-images` on the Al Ain registry), and network access for base pulls.
 
+## SGLang family
 
-## Build Custom vLLM Model Server
+| Example directory | Image | Notes |
+|---|---|---|
+| `SGLang-podman-v0.5.20-cu130-amd64` | `sglang:0.5.20-cu130-amd64` | deployed |
+| `SGLang-podman-v0.5.21-cu130-amd64` | `sglang:0.5.21-cu130-amd64` | build + push targets |
+| `SGLang-podman-v0.5.22-cu130-amd64` | `sglang:0.5.22-cu130-amd64` | build + push targets |
+| `SGLang-podman-v0.5.23-cu130-amd64` | `sglang:0.5.23-cu130-amd64` | build/push + HF relay delivery |
+| `SGLang-podman-v1.0.0-cu130-amd64` | `sglang:1.0.0-cu130-amd64` | `sglang serve --model-type=...` harness |
+| `SGLang-podman-kimi-k31-pro-cu130-amd64` | `sglang:kimi-k31-pro-cu130-amd64` | DFLASH, K3.1-Pro |
+| `SGLang-podman-omni-dev-cu130-amd64` | `sglang-omni:0.2.0-cu130-amd64` | SGLang-Omni (separate product, `sgl-omni serve`) |
+| `SGLang-podman-glm-5.3-flash-cu129-amd64` | `sglang:glm-5.3-flash-cu129-amd64` | GLM-5.3-Flash |
+| `SGLang-podman-qwen4-cu130-amd64` | `sglang:qwen4-cu130-amd64` | Qwen4; export/relay scripts |
+| `SGLang-podman-dev-dsv41-cu130-amd64` | `sglang:dev-dsv41-cu130-amd64` | dev base for DeepSeek V4.1 |
 
-```bash 
-make build-vllm
-```
+Older `0.5.14`–`0.5.19` SGLang examples, the legacy non-podman `SGLang/`
+baseline and their targets were removed in the 2026-12-17 cleanup (not
+deployed; recoverable from git history).
 
+## vLLM family
 
-## Build Custom SGLang Model Server
+| Example directory | Image | Notes |
+|---|---|---|
+| `vLLM-podman-0.24.0-cu129-amd64` | `oicm/vllm:0.24.0-cu129` | matches deployed `adeo-vllm:0.24.0-cu129` |
+| `vLLM-podman-0.27.1-cu129-amd64` | `oicm/vllm:0.27.1-cu129` | matches deployed `adeo-vllm:0.27.1-cu129` |
+| `vLLM-podman-vibevoice-awq-0.27.1-cu129-amd64` | `oicm/vllm:vibevoice-awq` | VibeVoice ASR (AWQ int4) on vLLM 0.27.1 |
+| `vLLM-m2-vendor-fp8patch-cu128-amd64` | vendor fp8 patch recipe | |
 
-```bash 
-make build-sglang
-```
+Older vLLM `0.22.0`/`0.23.0`/`0.25.x`/`minimaxm3`/`nightly` examples, the
+legacy non-podman `vLLM/` and `vLLM-fundorch/` baselines and their targets were
+removed in the 2026-12-17 cleanup (not deployed; recoverable from git history).
 
+## Other models
 
-## Build Custom SGLang-Omni Model Server
+| Example directory | Notes |
+|---|---|
+| `ds41h-podman-r12-cu130-amd64` | ds41h R12 serving image (source build at pinned commit) |
+| `ds41h-build` | ds41h incremental build/verification harness used by the R12 gates; canonical tracked copy is `oicm-custom-deploy/examples/ds41h-build` (identical), this copy stays because `releases/ds41h/1214/v9/ssot/BUILD.md` §4 points here |
+| `k2moe-h200-fp8` | K2MoE H200 FP8 build example (canonical project: `../../k2moe-h200-fp8`) |
+| `nemotron-nim-kubernetes`, `NIM-podman-nemotron-transcribe-1.0.0-amd64` | NVIDIA NIM ASR (Nemotron Transcribe) |
+| `cputests`, `diagnostics` | CPU + Silero-VAD diagnostic image; lightweight OICM diagnostics |
 
-SGLang-Omni is a **separate product** from SGLang: it serves omni-modality
-pipelines (TTS / ASR / audio-vision) with `sgl-omni serve`, its own CLI, and
-dotted per-stage flags. See
-[`SGLang-podman-omni-dev-cu130-amd64/`](SGLang-podman-omni-dev-cu130-amd64/README.md)
-for the image and its OICM configuration.
+## Conventions
 
-```bash
-make build-sglang-podman-omni-dev
-make push-sglang-podman-omni-dev
-```
-
-## Build Custom NVIDIA NIM ASR Model Server (Nemotron Transcribe)
-
-Vendor image `nvcr.io/nim/nvidia/nemotron-transcribe:1.0.0` is wrapped by a
-small streaming OICM edge. It listens on `:8080` (OICM contract), aliases
-`/health`, streams model-name mapping without buffering audio or engine
-responses, and forwards everything else to the native NIM on a loopback port.
-A live 768-way burst passed 768/768 distinct audio requests with no tracebacks
-or restarts. Add `--max-num-seqs`,
-`--kv-cache-memory-bytes`, `--tensor-parallel-size` etc. via `EXTRA_ARGS`;
-`MODEL_ID` is the OICM-visible identifier, NOT the native NIM checkpoint path
-(repeated backend `--model-dir`, `--served-model-name`, `--host`, `--port`
-and `--internal-port` are rejected by the launcher — they are NIM-owned).
-
-Vendor model-loading semantics are preserved: **the NIM workspace is a full,
-profile-matched, materialized artifact** (NVIDIA `prepare_cached_workspace`
-validation), not a raw HuggingFace shard directory. Place the workspace on a
-PVC as `nim-workspace/checkpoint/checksums.blake3` (plus the full tree) and
-mount it read-only. The image runs `USER 10000:10000` on a read-only root fs;
-`/tmp` is the only writable area (cache/journals/NIM tmpfs).
-
-```bash
-make build-nim-podman-nemotron-transcribe-1.0.0
-make validate-nim-nemotron-transcribe   # offline unit tests + cap-drop preflight
-```
-
-See [`NIM-podman-nemotron-transcribe-1.0.0-amd64/README.md`](NIM-podman-nemotron-transcribe-1.0.0-amd64/README.md)
-for PVC layout, FP8/H200 workspace preparation, and the explicit GPU
-validation status. The H200 path is the intended target; B300 (`nvfp4`) is
-possible but not the validated profile at this time. Container/model
-redistribution licenses are independent of this OICM adapter work.
-
-## Versioned SGLang examples
-
-Each named version/variation is documented in its own directory. In particular,
-[v1.0.0 CUDA 13.0](SGLang-podman-v1.0.0-cu130-amd64/README.md) is the current
-release example. It keeps the same three-file harness as v0.5.23 and changes two
-things for 1.x: the base becomes `lmsysorg/sglang:v1.0.0-cu130`, and `startup.sh`
-launches through `sglang serve --model-type=<llm|diffusion>` instead of two
-separate entrypoints. Its README records the verified flag and env-var table,
-the base-tag choice between `-cu130` and `-cu130-runtime`, and the offline
-verification that was run before any build.
-
-[v0.5.23 CUDA 13.0](SGLang-podman-v0.5.23-cu130-amd64/README.md) separates
-non-root image build files (`Dockerfile`, `startup.sh`, `arg_normalizer.py`)
-from relay helpers under `scripts/` and declarative private-cluster configs.
-Its raw transfer archive, upload logs and Python caches stay local and ignored.
-The optional `.dockerignore` here applies only to builds that use the entire
-`examples/` tree. Named version builds pass a single image's directory as their
-context and retain their normal three input files; inspect each image's own
-`Dockerfile` for extra archived patches or assets it intentionally includes.
-
-```bash
-# Run from this examples directory.
-make build-sglang-podman-1.0.0-cu130
-make -n verify-sglang-podman-1.0.0-cu130
-
-# Previous release, still supported.
-make build-sglang-podman-0.5.23-cu130
-make -n verify-sglang-podman-0.5.23-cu130
-```
-
-Use `-n` for a dry-run; make without `-n` calls the corresponding image or
-transfer workflow. Registry verification stays read-only and no model workload
-is changed by the published SGLang relay documentation.
-
-## k2moe FP8 vLLM image (H200 / CUDA 13)
-
-[`k2moe-h200-fp8/`](k2moe-h200-fp8/README.md) holds the sources for an Enroot
-squashfs image serving the block-FP8 `k2moe375B` checkpoint on one 8x H200 node
-from `vllm/vllm-openai:v0.33.0`. It carries a reviewable vLLM patch set
-(`patches/vllm/*` with diffs), a bundled `serve.sh` tuned for FP8 expert
-parallelism, and unit tests that run without a GPU.
-
-Only sources are tracked. The 7.53 GB `.sqsh` artifact lives on Hugging Face and
-is verified against the tracked `SHA256SUMS`; there is no `.sqsh` in the repo.
-
-## Nemotron Transcribe NIM Kubernetes starter
-
-[`nemotron-nim-kubernetes/`](nemotron-nim-kubernetes/README.md) is a kustomize
-scaffold (Dockerfile, base and persistent overlays, inspection scripts) for
-running the vendor `nvcr.io/nim/nvidia/nemotron-transcribe:1.0.0` image under
-the OICM non-root contract (`10000:10000`, read-only root, writable `/tmp`).
-
-It is an explicitly **unvalidated starting point**: NVIDIA documents this image
-as `1000:1000`, and the `NIM_WRITABLE_ROOT` variable is documented for a
-different product. Complements the streaming OICM adapter in
-[`NIM-podman-nemotron-transcribe-1.0.0-amd64/`](NIM-podman-nemotron-transcribe-1.0.0-amd64/README.md).
-
-## Getting Help
-
-```bash 
-make help 
-
-# OR 
-
-make
-```
+- OICM contract: port 8080, `/health`, `MODEL_ID` is the public identifier (not
+  the checkpoint path), `EXTRA_ARGS` carries engine flags.
+- Images run `USER 10000:10000`, read-only root filesystem, writable `/tmp` only.
+- Delivery to Al Ain Harbor uses the resumable MinIO relay (`deliver-*`) where
+  available; direct `push-*` is slow and has no dedupe.

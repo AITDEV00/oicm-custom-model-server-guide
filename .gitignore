@@ -17,6 +17,7 @@ commands.txt
 *launchlog.txt
 
 examples/SGLang-podman-v0.5.23-cu130-amd64/image-archive/
+examples/SGLang-podman-qwen4-cu130-amd64/image-archive/
 examples/NIM-podman-nemotron-transcribe-1.0.0-amd64/image-archive/
 
 # Local malformed Fundorch placeholder; not a source/example file.
@@ -24,3 +25,6 @@ examples/vLLM-fundorch/minir
 
 # VibeVoice incident logs (contain real interview content - keep local only)
 examples/vLLM-podman-vibevoice-awq-0.27.1-cu129-amd64/incident-2026-09-02/
+
+# local build/deploy scratch notes (may contain credentials); never commit
+commands.txt

@@ -1,0 +1,46 @@
+{
+  "recorded_date": "2026-12-17",
+  "artifact_kind": "single-image Docker transport archive; no model weights; no model deployment",
+  "image": "registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/mlops/mlops-serving/sglang:qwen4-cu130-amd64",
+  "platform": "linux/amd64",
+  "upstream_base": "docker.io/lmsysorg/sglang:qwen4",
+  "sglang_version": "0.5.24.dev1+gcd1dc28",
+  "image_config_digest": "sha256:6a1cd173d9b503d0e653d8b6975a401322f6b8cdf8b5435749af36f6f73e884a",
+  "archive": {
+    "filename": "sglang-qwen4-cu130-amd64.tar",
+    "size_bytes": 38505088000,
+    "sha256": "050e607bd938bfaeea20ccd0ee6738c1c8238c5a3b3a6106a90bdc1adeeb704f",
+    "format": "docker-archive",
+    "image_entries": 1,
+    "layer_members": 74,
+    "config_member": "6a1cd173d9b503d0e653d8b6975a401322f6b8cdf8b5435749af36f6f73e884a.json",
+    "total_config_and_uncompressed_layer_bytes": 38504851923
+  },
+  "hf": {
+    "repo": "maxJasper/sglang-qwen4-cu130-amd64",
+    "pinned_revision": "0362047393cfbe9363d25d4a3f695935b433e7e4",
+    "file": "sglang-qwen4-cu130-amd64.tar",
+    "file_count": 5,
+    "total_bytes": 38505090733,
+    "lfs_sha256_matches_source_raw_archive": true,
+    "public_repo": true
+  },
+  "minio": {
+    "bucket": "oi-deployment-files",
+    "prefix": "runtime/sglang-qwen4-cu130-amd64-hf",
+    "journal": "/home/oiadmin/hfs3-runs/sglang-qwen4-cu130-amd64.db",
+    "status": "pending bastion hfs3"
+  },
+  "node": {
+    "pod": "pause-push/img-staging-qwen4",
+    "node": "adeo-gpu-02",
+    "archive_path": "/host/tmp/sglang-qwen4-cu130-amd64.tar",
+    "containerd_socket": "/run/containerd/containerd.sock",
+    "namespace": "k8s.io",
+    "status": "pending"
+  },
+  "harbor": {
+    "status": "pending",
+    "api": "OCI Distribution /v2/<repository>/manifests/qwen4-cu130-amd64"
+  }
+}

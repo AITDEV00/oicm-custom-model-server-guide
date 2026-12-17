@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+from urllib.request import build_opener, ProxyHandler
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / 'adapter'))
+from config import T
+
+BASE_IMAGE = os.environ.get('DS41H_BASE_IMAGE', 'localhost/oicm/ds41h:r12-live-562f5405')
+LOCAL_IMAGE_ID = 'e051703f1b0725c21ed9db42c695817586205421dad25ab0fb3444577bc798e2'
+
+
+def run(*args, capture=False, **kwargs):
+    return subprocess.run(args, text=True, stdout=subprocess.PIPE if capture else None,
+                          stderr=subprocess.STDOUT if capture else None, check=True, **kwargs)
+
+
+def inspect_image(image):
+    return json.loads(run('podman', 'image', 'inspect', image, capture=True).stdout)[0]
+
+
+def source():
+    repo = os.environ.get('DS41H_ENGINE_REPO')
+    check(bool(repo), 'set DS41H_ENGINE_REPO to the verified official upstream clone')
+    head = run('git', '-C', repo, 'rev-parse', 'HEAD', capture=True).stdout.strip()
+    check(head == T['commit'], f'official upstream HEAD is {head}, not the mandatory R12 commit')
+    check(not run('git', '-C', repo, 'status', '--porcelain', '--untracked-files=no', capture=True).stdout.strip(),
+          'official clone has tracked modifications; restore its R12 state')
+    data = {}
+    for relative in ('fpr/core/src/p0/moe_decide.cpp', 'fpr/core/src/p0/moe_decide.h'):
+        value = (Path(repo) / relative).read_bytes()
+        remote = subprocess.check_output(['git', '-C', repo, 'show', f'{T["commit"]}:{relative}'])
+        check(value == remote, f'upstream source modified: {relative}')
+        data[relative] = hashlib.sha256(value).hexdigest()
+    return Path(repo), data
+
+
+def check(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def state():
+    repo, _ = source()
+    root = Path(os.environ.get('DS41H_BUILD_WORK', str(repo.parent / 'buildctl')))
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check(not root.is_symlink(), 'unsafe build state symlink')
+    return root
+
+
+def adapter_hashes():
+    return {str(p.relative_to(ROOT / 'adapter')): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted((ROOT / 'adapter').rglob('*')) if p.is_file() and '__pycache__' not in p.parts}
+
+
+def doctor():
+    run('podman', '--version')
+    image = inspect_image(BASE_IMAGE)
+    check(image['Id'] == LOCAL_IMAGE_ID,
+          'base must have the pulled/audited Harbor image config identity')
+    check(any(r.endswith('@' + T['archived_digest']) for r in image.get('RepoDigests', [])),
+          'base digest association is missing')
+    repo, hashes = source()
+    for name, wanted in (('deploy/h200/native.env', T['native_sha256']),
+                         ('fpr/config/h200_r11_dynk.env', T['config_sha256'])):
+        check(hashlib.sha256((repo / name).read_bytes()).hexdigest() == wanted, 'pinned config mismatch')
+    print(json.dumps({'base_image': BASE_IMAGE, 'base_config_id': image['Id'],
+                      'upstream': T['commit'], 'moe_sources': hashes,
+                      'adapter': adapter_hashes()}, indent=2))
+
+
+def plan():
+    _, sources = source()
+    work = state()
+    context = work / 'context'
+    check(not context.exists(), 'context already staged; refuse an ambiguous duplicate staging')
+    app = context / 'app'
+    app.mkdir(mode=0o700, parents=True)
+    stream = subprocess.run(['podman', 'run', '--rm', '--network=none', '--entrypoint', 'tar',
+                             BASE_IMAGE, '-cf', '-', '-C', '/app', 'startup.sh', 'runtime.sh'],
+                            stdout=subprocess.PIPE, check=True)
+    with tarfile.open(fileobj=io.BytesIO(stream.stdout), mode='r:') as archive:
+        check({m.name for m in archive.getmembers()} == {'startup.sh', 'runtime.sh'}, 'unexpected app payload')
+        archive.extractall(app, filter='data')
+    loader = importlib.util.spec_from_file_location('oicm_stage', ROOT / 'files' / 'stage.py')
+    module = importlib.util.module_from_spec(loader)
+    loader.loader.exec_module(module)
+    module.stage(app / 'startup.sh', app / 'runtime.sh', app / 'oicm', ROOT / 'adapter')
+    for rel, value in (('files/buildctl-state.json', json.dumps({
+            'kit': str(ROOT), 'engine': T['commit'], 'sources': sources,
+            'base_image': BASE_IMAGE, 'base_config_id': inspect_image(BASE_IMAGE)['Id']}, indent=2)),):
+        (work / Path(rel).name).write_text(value, encoding='utf-8')
+    (work / 'build-plan.json').write_text(json.dumps({
+        'engine': T['commit'], 'base_image': BASE_IMAGE, 'base_config_id': inspect_image(BASE_IMAGE)['Id'],
+        'moe_sources': sources, 'adapter': adapter_hashes()}, indent=2) + '\n')
+    print(json.dumps({'context': str(context), 'engine': T['commit'],
+                      'base_digest': T['archived_digest'], 'staged': True}, indent=2))
+
+
+def build(tag):
+    repo, sources = source()
+    work = state()
+    data = json.loads((work / 'build-plan.json').read_text())
+    check(data['engine'] == T['commit'] and data['moe_sources'] == sources, 'source drift after plan')
+    context = work / 'context'
+    adapter = context / 'app/oicm'
+    staged = {str(p.relative_to(adapter)): hashlib.sha256(p.read_bytes()).hexdigest()
+              for p in sorted(adapter.rglob('*')) if p.is_file() and '__pycache__' not in p.parts}
+    check(data.get('adapter') == adapter_hashes() and staged == data.get('adapter'),
+          'adapter drift after plan; use a fresh staging context and immutable candidate tag')
+    (context / 'build').mkdir(mode=0o700, exist_ok=True)
+    for name, relative in (('native.env', 'deploy/h200/native.env'),
+                           ('config.env', 'fpr/config/h200_r11_dynk.env')):
+        shutil.copyfile(repo / relative, context / 'build' / name)
+        (context / 'build' / name).chmod(0o644)
+    shutil.copytree(ROOT / 'files', context / 'files', dirs_exist_ok=True)
+    (context / 'files/tests').mkdir(mode=0o700, exist_ok=True)
+    (context / 'files/tests/upstream-moe.sha256').write_text(''.join(
+        f'{sources[relative]}  {relative}\n' for relative in sorted(sources)))
+    (context / 'files/tests/upstream-moe.sha256').chmod(0o644)
+    (context / 'files/adapter-sha256.json').write_text(json.dumps(adapter_hashes(), sort_keys=True))
+    (context / 'files/adapter-sha256.json').chmod(0o644)
+    run('python3', '-B', str(ROOT / 'files' / 'validate-ctx.py'), str(context))
+    print(f'Building {tag} from pinned R12 and immutable base {BASE_IMAGE}', flush=True)
+    process = subprocess.Popen(['podman', 'build', '--network=none', '--pull=never',
+                                '--file', str(ROOT / 'Dockerfile'), '--tag', tag,
+                                '--build-arg', 'DS41H_BASE_IMAGE=' + BASE_IMAGE, '-'], stdin=subprocess.PIPE)
+    try:
+        subprocess.run(['tar', '-cf', '-', '--exclude=__pycache__', '--exclude=*.pyc', '-C', str(context), '.'],
+                       stdout=process.stdin, check=True)
+    finally:
+        process.stdin.close()
+    check(process.wait() == 0, 'podman build failed')
+    image = inspect_image(tag)
+    (work / 'build-result.json').write_text(json.dumps({
+        'tag': tag, 'image_id': image['Id'], 'engine': T['commit'],
+        'moe_sources': sources, 'base_digest': T['archived_digest'], 'runtime_verified': False}, indent=2) + '\n')
+    print('build passed; runtime verification and publish are separate required stages')
+
+
+def verify(tag):
+    work = state()
+    image = inspect_image(tag)
+    check(image['User'] == '10000:10000', 'production identity drift')
+    check(image['Config']['Entrypoint'] == ['/app/startup.sh'], 'entrypoint drift')
+    check(image['Config']['WorkingDir'] == '/app', 'working directory drift')
+    run(str(ROOT / 'files' / 'verify-runtime-paths.sh'), tag,
+        str(ROOT / 'files' / 'model-stub'), env={**os.environ, 'LOG_DIR': str(work / 'strict-oci')})
+    from config import normalized, render
+    native = run('podman', 'run', '--rm', '--network=none', '--entrypoint', 'cat', tag,
+                 '/srv/ds41h/ds41h/deploy/h200/native.env', capture=True).stdout.encode()
+    check(hashlib.sha256(native).hexdigest() == T['native_sha256'], 'native input changed in image')
+    repo, sources = source()
+    config = (repo / 'fpr/config/h200_r11_dynk.env').read_bytes()
+    check(hashlib.sha256(config).hexdigest() == T['config_sha256'], 'profile input changed')
+    sha = run('podman', 'run', '--rm', '--network=none', '--entrypoint', 'sha256sum', tag,
+              '/srv/ds41h/ds41h/fpr/core/src/p0/moe_decide.cpp',
+              '/srv/ds41h/ds41h/fpr/core/src/p0/moe_decide.h', capture=True).stdout
+    for relative, digest in sources.items():
+        check(digest in sha, 'source restoration did not reach the image')
+    result = json.loads((work / 'build-result.json').read_text())
+    check(result['image_id'] == image['Id'], 'image changed between verification stages')
+    run(str(ROOT / 'files' / 'verify-launcher.sh'), tag, str(work / 'launcher-check'))
+    result['runtime_verified'] = True
+    result['argv_normalized_pid1'] = True
+    result['profiles'] = {name: hashlib.sha256(render(native, config, name)).hexdigest()
+                          for name in T['profiles']}
+    (work / 'build-result.json').write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps(result, indent=2))
+
+
+def publish(tag, release_tag, expected_digest=None):
+    work = state()
+    result = json.loads((work / 'build-result.json').read_text())
+    image = inspect_image(tag)
+    check(result.get('runtime_verified') and result['image_id'] == image['Id'],
+          'verified local image is required before publish')
+    check(re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,127}', release_tag) and release_tag != 'latest',
+          'a unique immutable release tag is required; latest is forbidden')
+    release = T['registry'] + ':' + release_tag
+    receipt = work / ('push-' + release_tag + '.digest')
+    # The config ID is not a registry-manifest digest. Push the frozen verified
+    # image, then discover and read back its actual Harbor manifest digest.
+    run('podman', 'push', '--digestfile', str(receipt), image['Id'], 'docker://' + release)
+    digest = receipt.read_text().strip()
+    check(re.fullmatch(r'sha256:[a-f0-9]{64}', digest) and digest != T['archived_digest'],
+          'registry returned an invalid or historical manifest digest')
+    if expected_digest:
+        check(expected_digest == digest, 'Harbor digest differs from the requested verified digest')
+    reference = T['registry'] + '@' + digest
+    run('podman', 'pull', reference)
+    pulled = inspect_image(reference)
+    check(pulled['Id'] == image['Id'], 'published configuration differs from verified image')
+    local_layers = image.get('RootFS', {}).get('Layers', [])
+    remote_layers = pulled.get('RootFS', {}).get('Layers', [])
+    check(bool(local_layers) and remote_layers == local_layers,
+          'read-back root filesystem differs from verified image')
+    readback = {'reference': reference, 'manifest': digest, 'config': pulled['Id'], 'layers': remote_layers}
+    (work / 'push-readback.json').write_text(json.dumps(readback, indent=2) + '\n')
+    result.update(published=True, release=release, registry=reference, remote_manifest=digest,
+                  pulled_config_id=pulled['Id'], repo_digests=pulled.get('RepoDigests', []),
+                  rootfs_layers=remote_layers)
+    (work / 'receipt.json').write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps(result, indent=2))
+
+
+def receipt(tag):
+    work = state()
+    result = json.loads((work / 'build-result.json').read_text())
+    check(result['image_id'] == inspect_image(tag)['Id'], 'receipt image mismatch')
+    (work / 'local-receipt.json').write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps(result, indent=2))
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Pinned upstream R12 external OICM adapter builder')
+    parser.add_argument('command', choices=['doctor', 'plan', 'build', 'verify', 'receipt', 'publish'])
+    parser.add_argument('--commit')
+    parser.add_argument('--tag')
+    parser.add_argument('--digest')
+    parser.add_argument('--release-tag')
+    args = parser.parse_args()
+    if args.commit:
+        check(args.commit == T['commit'], 'only the pinned upstream R12 commit is permitted')
+    if args.tag:
+        check(re.fullmatch(r'[a-z0-9][a-z0-9._:/-]+(?:@sha256:[a-f0-9]{64})?', args.tag) or '', 'invalid image or immutable digest reference')
+    if args.digest:
+        check(re.fullmatch(r'sha256:[a-f0-9]{64}', args.digest) and args.digest != T['archived_digest'],
+              'need a new immutable image digest')
+    if args.command == 'publish':
+        check(args.release_tag is not None, 'publish requires an explicit non-latest --release-tag')
+    globals()[args.command](*([args.tag] if args.tag else [])) if args.command != 'publish' else publish(args.tag, args.release_tag, args.digest)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (RuntimeError, subprocess.CalledProcessError, OSError, KeyError) as error:
+        print(f'buildctl: {error}', file=sys.stderr)
+        sys.exit(1)

@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "upstream": "https://github.com/Sequester-AG/ds41h.git",
+  "commit": "9d6c9673ff42b770892dd8f5b29a5611c8bd370e",
+  "prior_fork": "20bc1efe09ff315dbd914f760fa222e308110756",
+  "native_sha256": "02aabf6a4975b0c4670dc6b0e776c176e6f8cb1260626b7349835e66e7adb030",
+  "config_sha256": "9a1678cbcec210be58a7164a8ff0cf70c619a49fda99b29e1371b32c98e71060",
+  "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+  "model_revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+  "alias": "deepseek-ai/DeepSeek-V4.1-Flash",
+  "decode_buckets":[4,8,16,32,48,64,96,112,128,160,192,224,256,320,384,512],
+  "context": 524288,
+  "namespace":"adeo",
+  "deployment":"j-94bf13d2-6443-4911-abd8-5aeec6dc759d",
+  "registry":"registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/mlops/mlops-serving/ds41h",
+  "archived_digest":"sha256:562f5405044de6b18ad75f120b29e79a00fddceb600f060d32d4e249d32aab1b",
+  "resources":{"cpu":"32","memory":"500Gi","nvidia.com/h200":"4"},
+  "shm":"256Gi",
+  "shared":{"ENG_DECODE_PRECREATE_DEADLINE_S":"3600","WARM":"0","NATIVE_FE":"cxx","PORT":"8080","HOST":"0.0.0.0","MIRROR":"1","ENGRAM_MODEL":"/data-volume","PHYS_KEEP_GRAPHS":"1"},
+  "must_resolve":{"ENG_DECODE_PRECREATE":"1","ENG_MIX_PRECREATE":"1","ENG_PRECAP_DEFER":"1","ND_DECODE_MIG":"1","ENG_DECODE_HEAD_PRECAPTURE_PRELOAD":"0","ENG_MIXED_HEAD_PRECAPTURE_PRELOAD":"0","FPR_SPEC_K":"3","FPR_C1_KMAX":"7","FPR_ADAPTIVE_K":"1","FPR_DYN_K":"1","ENG_DG_FAST":"1","ENG_MIXED_CXX_TGRAPH":"1","ENG_MIXED_CXX_EMB_SHARED":"1","PHYS_CXX_NATIVE":"nd","PHYS_CXX_LOOP":"1","PHYS_CXX_MIXED_EXEC":"1","PHYS_CXX_MIXED_NATIVE":"1","PHYS_CXX_MIXED_ASYNC":"1","ENG_C1_MEGA":"1","ENG_C1_COMM":"1","ENG_AGRS_WS":"2","MAX_BATCHED_TOKENS":"34048","MAX_SEQS":"256","FPR_WARM":"0"},
+  "profiles":{
+    "safe":{"ENG_PM_FUSED":"0","ENG_MOE_CXX_FUSED":"0","ND_DECODE_COPIES":"0"},
+    "pm":{"ENG_PM_FUSED":"1","ENG_MOE_CXX_FUSED":"0","ND_DECODE_COPIES":"0"},
+    "fused":{"ENG_PM_FUSED":"1","ENG_MOE_CXX_FUSED":"1","ND_DECODE_COPIES":"0"},
+    "r12":{"ENG_PM_FUSED":"1","ENG_MOE_CXX_FUSED":"1","ND_DECODE_COPIES":"1"}
+  }
+}

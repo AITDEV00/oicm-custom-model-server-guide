@@ -1,0 +1,9 @@
+{
+  "model": "/data-volume",
+  "tokenizer": "/data-volume",
+  "served_model_name": "deepseek-ai/DeepSeek-V4.1-Flash",
+  "max_model_len": 524288,
+  "tensor_parallel_size": 1,
+  "max_num_seqs": 256,
+  "max_num_batched_tokens": 34048
+}

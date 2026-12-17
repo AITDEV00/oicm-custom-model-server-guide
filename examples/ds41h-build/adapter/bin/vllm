@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python3 -B /app/oicm/exec_server.py "$@"

@@ -6,19 +6,27 @@ All image build targets live in `examples/Makefile`. Each builds
 
 ## Targets
 
-| Target | Image |
-|--------|-------|
-| `build-vllm` | vLLM docker, v0.19.0 |
-| `build-vllm-podman-0.22.0` … `0.25.1` | vLLM podman versions |
-| `build-vllm-podman-0.27.1` | vLLM podman, `vllm[audio]` + librosa |
-| `build-vllm-podman-minimaxm3` | MiniMax-M3 |
-| `build-vllm-podman-nightly` | Nightly |
-| `build-sglang` | SGLang docker, v0.5.9 |
-| `build-sglang-podman-0.5.14/0.5.15/0.5.16/0.5.17/0.5.18` | SGLang podman versions |
-| `build-sglang-podman-0.5.19/0.5.21/0.5.22/0.5.23-cu130` | SGLang podman CUDA 13.0 versions |
+`make -C examples help` is authoritative and lists every target. The families:
+
+| Targets | Image |
+|---------|-------|
+| `build-vllm-podman-0.24.0`, `build-vllm-podman-0.27.1` | vLLM podman (`0.27.1` adds `vllm[audio]` + librosa) |
+| `build-vllm-podman-vibevoice-awq` + `run-`/`benchmark-` | VibeVoice ASR (AWQ int4) on vLLM 0.27.1 |
+| `build-sglang-podman-0.5.20/0.5.21/0.5.22/0.5.23-cu130` | SGLang podman CUDA 13.0 versions (`0.5.20` is the image deployed in production) |
+| `build-sglang-podman-1.0.0-cu130` | SGLang v1.0.0 (`sglang serve` harness) |
 | `build-sglang-podman-glm-5.3-flash` | SGLang podman, `glm-5.3-flash` |
-| `build-cputests` | cputests diagnostic |
-| `build-diagnostics` | diagnostics image |
+| `build-sglang-podman-kimi-k31-pro` | Kimi-K3.1-Pro (DFLASH) |
+| `build-sglang-podman-omni-dev` | SGLang-Omni v0.2.0 |
+| `build-sglang-podman-qwen4` | Qwen4 CUDA 13.0 |
+| `build-sglang-podman-dev-dsv41` | DeepSeek V4.1 dev base |
+| `build-ds41h-r12-cu130`, `build-ds41h-r12-overlay` | DS41H R12 OICM serving image / tested overlay |
+| `build-nim-podman-nemotron-transcribe-1.0.0` | NVIDIA NIM nemotron-transcribe |
+| `build-cputests`, `build-diagnostics` | CPU/VAD and OICM diagnostic images |
+
+Removed in the 2026-12-17 cleanup (not deployed, recoverable from git history):
+the non-podman `build-vllm`/`build-sglang` docker baselines and the vLLM
+`0.22.0`/`0.23.0`/`0.25.x`/`minimaxm3`/`nightly` and SGLang `0.5.14`–`0.5.19`
+targets.
 
 For v0.5.23, `deliver-sglang-podman-0.5.23-cu130` is the guarded durable
 archive/HF first-publication entry point; `continue-sglang-podman-0.5.23-cu130`

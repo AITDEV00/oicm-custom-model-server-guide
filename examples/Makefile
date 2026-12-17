@@ -5,99 +5,54 @@ SHELL :=/bin/bash
 help: # Show this help
 	@egrep -h '\s#\s' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?# "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
-
-build-vllm: # Build custom model server image for vLLM
-	@docker build --platform=linux/amd64 -t oicm/vllm:0.19.0 -f vLLM/Dockerfile vLLM
-
-build-vllm-podman-0.22.0: # Build custom model server image for vLLM using Podman
-	@podman build --platform=linux/amd64 --build-arg VLLM_VERSION=0.22.0 -t oicm/vllm:0.22.0 -f vLLM-podman-0.22.0-cu129-amd64/Dockerfile vLLM-podman-0.22.0-cu129-amd64
-	@podman tag oicm/vllm:0.22.0 localhost/oicm/vllm:0.22.0-cu129
-
-build-vllm-podman-0.23.0: # Build custom model server image for vLLM using Podman
-	@podman build --platform=linux/amd64 --build-arg VLLM_VERSION=0.23.0 -t oicm/vllm:0.23.0 -f vLLM-podman-0.23.0-cu129-amd64/Dockerfile vLLM-podman-0.23.0-cu129-amd64
-	@podman tag oicm/vllm:0.23.0 localhost/oicm/vllm:0.23.0-cu129
-
 build-vllm-podman-0.24.0: # Build custom model server image for vLLM using Podman
 	@podman build --platform=linux/amd64 --build-arg VLLM_VERSION=0.24.0 -t oicm/vllm:0.24.0 -f vLLM-podman-0.24.0-cu129-amd64/Dockerfile vLLM-podman-0.24.0-cu129-amd64
 	@podman tag oicm/vllm:0.24.0 localhost/oicm/vllm:0.24.0-cu129
-
-build-vllm-podman-0.25.0: # Build custom model server image for vLLM using Podman
-	@podman build --platform=linux/amd64 --build-arg VLLM_VERSION=0.25.0 -t oicm/vllm:0.25.0 -f vLLM-podman-0.25.0-cu129-amd64/Dockerfile vLLM-podman-0.25.0-cu129-amd64
-	@podman tag oicm/vllm:0.25.0 localhost/oicm/vllm:0.25.0-cu129
-
-build-vllm-podman-0.25.1: # Build custom model server image for vLLM using Podman
-	@podman build --platform=linux/amd64 --build-arg VLLM_VERSION=0.25.1 -t oicm/vllm:0.25.1 -f vLLM-podman-0.25.1-cu129-amd64/Dockerfile vLLM-podman-0.25.1-cu129-amd64
-	@podman tag oicm/vllm:0.25.1 localhost/oicm/vllm:0.25.1-cu129
 
 build-vllm-podman-0.27.1: ## Build custom model server image for vLLM using Podman (vllm[audio] + librosa)
 	@podman build --platform=linux/amd64 --build-arg VLLM_VERSION=0.27.1 -t oicm/vllm:0.27.1 -f vLLM-podman-0.27.1-cu129-amd64/Dockerfile vLLM-podman-0.27.1-cu129-amd64
 	@podman tag oicm/vllm:0.27.1 localhost/oicm/vllm:0.27.1-cu129
 
-build-vllm-podman-minimaxm3: # Build custom model server image for vLLM using Podman
-	@podman build --platform=linux/amd64 -t oicm/vllm:minimaxm3-cu129-amd64 -f vLLM-podman-minimaxm3-cu129-amd64/Dockerfile vLLM-podman-minimaxm3-cu129-amd64
-	@podman tag oicm/vllm:minimaxm3-cu129-amd64 localhost/oicm/vllm:minimaxm3-cu129-amd64
-
-build-vllm-podman-nightly: # Build custom model server image for vLLM using Podman
-	@podman build --platform=linux/amd64 -t oicm/vllm:nightly-cu129-amd64 -f vLLM-podman-nightly-cu129-amd64/Dockerfile vLLM-podman-nightly-cu129-amd64
-	@podman tag oicm/vllm:nightly-cu129-amd64 localhost/oicm/vllm:nightly-cu129-amd64
-
-
-# save-vllm-podman: # Save vLLM Podman image to tar file for transfer
-# 	@podman save -o vllm-0.22.0-cu129.tar localhost/oicm/vllm:0.22.0-cu129
-
-# transfer-vllm-podman-0.22.0: # Transfer vLLM Podman image tar to remote server
-# 	@rsync -vP --append-verify -e "ssh -c aes128-gcm@openssh.com" vllm-0.22.0-cu129.tar adeo@10.34.104.99:/home/adeo/vllm
-
-build-sglang: # Build custom model server image for SGLang
-	@docker build --platform=linux/amd64 -t oicm/sglang:0.5.9-cu129 -f sglang/Dockerfile SGLang
-
-build-sglang-podman-0.5.14: # Build custom model server image for SGLang using Podman
-	@podman build --platform=linux/amd64 -t oicm/sglang:0.5.14-cu129-amd64 -f SGLang-podman-v0.5.14-cu129-amd64/Dockerfile SGLang-podman-v0.5.14-cu129-amd64
-	@podman tag oicm/sglang:0.5.14-cu129-amd64 localhost/oicm/sglang:0.5.14-cu129-amd64
-
-build-sglang-podman-0.5.15: # Build custom model server image for SGLang using Podman
-	@podman build --platform=linux/amd64 -t oicm/sglang:0.5.15.post1-cu129-amd64 -f SGLang-podman-v0.5.15-cu129-amd64/Dockerfile SGLang-podman-v0.5.15-cu129-amd64
-	@podman tag oicm/sglang:0.5.15.post1-cu129-amd64 localhost/oicm/sglang:0.5.15.post1-cu129-amd64
-
-build-sglang-podman-0.5.16: # Build custom model server image for SGLang using Podman
-	@podman build --platform=linux/amd64 -t oicm/sglang:0.5.16-cu129-amd64 -f SGLang-podman-v0.5.16-cu129-amd64/Dockerfile SGLang-podman-v0.5.16-cu129-amd64
-	@podman tag oicm/sglang:0.5.16-cu129-amd64 localhost/oicm/sglang:0.5.16-cu129-amd64
-
-build-sglang-podman-0.5.17: # Build custom model server image for SGLang using Podman
-	@podman build --platform=linux/amd64 -t oicm/sglang:0.5.17-cu129-amd64 -f SGLang-podman-v0.5.17-cu129-amd64/Dockerfile SGLang-podman-v0.5.17-cu129-amd64
-	@podman tag oicm/sglang:0.5.17-cu129-amd64 localhost/oicm/sglang:0.5.17-cu129-amd64
-
-build-sglang-podman-0.5.18: # Build custom model server image for SGLang using Podman
-	@podman build --platform=linux/amd64 -t oicm/sglang:0.5.18-cu129-amd64 -f SGLang-podman-v0.5.18-cu129-amd64/Dockerfile SGLang-podman-v0.5.18-cu129-amd64
-	@podman tag oicm/sglang:0.5.18-cu129-amd64 localhost/oicm/sglang:0.5.18-cu129-amd64
-
-build-sglang-podman-0.5.19: # Build custom model server image for SGLang using Podman
-	@podman build --platform=linux/amd64 -t oicm/sglang:0.5.19-cu129-amd64 -f SGLang-podman-v0.5.19-cu129-amd64/Dockerfile SGLang-podman-v0.5.19-cu129-amd64
-	@podman tag oicm/sglang:0.5.19-cu129-amd64 localhost/oicm/sglang:0.5.19-cu129-amd64
-
-build-sglang-podman-0.5.19-cu130: # Build custom model server image for SGLang using Podman (CUDA 13.0 base, R580-era compat libs)
-	@podman build --platform=linux/amd64 -t oicm/sglang:0.5.19-cu130-amd64 -f SGLang-podman-v0.5.19-cu130-amd64/Dockerfile SGLang-podman-v0.5.19-cu130-amd64
-	@podman tag oicm/sglang:0.5.19-cu130-amd64 localhost/oicm/sglang:0.5.19-cu130-amd64
-
-build-sglang-podman-v0.5.19-glm53-dcp: # Build GLM-5.x DSA/DCP image (v0.5.19-cu130 + only PR #31821, frozen patch)
-	@podman build --platform=linux/amd64 -t oicm/sglang:v0.5.19-cu130-glm53-dcp-f1eb59f54f-amd64 -f SGLang-podman-v0.5.19-cu130-amd64-glm53-dcp/Dockerfile SGLang-podman-v0.5.19-cu130-amd64-glm53-dcp
-	@podman tag oicm/sglang:v0.5.19-cu130-glm53-dcp-f1eb59f54f-amd64 localhost/oicm/sglang:v0.5.19-cu130-glm53-dcp-f1eb59f54f-amd64
-
-build-sglang-podman-v0.5.19-kimi-k3: # Build Kimi-K3 kv-free fix image (v0.5.19-cu130 + only PR #38982, frozen patch)
-	@podman build --platform=linux/amd64 -t oicm/sglang:0.5.19-cu130-amd64-kimi-k3 -f SGLang-podman-v0.5.19-cu130-amd64-kimi-k3/Dockerfile SGLang-podman-v0.5.19-cu130-amd64-kimi-k3
-	@podman tag oicm/sglang:0.5.19-cu130-amd64-kimi-k3 localhost/oicm/sglang:0.5.19-cu130-amd64-kimi-k3
-
 build-sglang-podman-glm-5.3-flash: # Build custom model server image for SGLang (GLM-5.3-Flash) using Podman
 	@podman build --platform=linux/amd64 -t oicm/sglang:glm-5.3-flash-cu129-amd64 -f SGLang-podman-glm-5.3-flash-cu129-amd64/Dockerfile SGLang-podman-glm-5.3-flash-cu129-amd64
 	@podman tag oicm/sglang:glm-5.3-flash-cu129-amd64 localhost/oicm/sglang:glm-5.3-flash-cu129-amd64
 
-build-sglang-podman-qwen38flashnext: # Build custom model server image for SGLang (Qwen3.8-FlashNext) using Podman
-	@podman build --platform=linux/amd64 -t oicm/sglang:qwen38flashnext-cu129-amd64 -f SGLang-podman-qwen38flashnext-cu129-amd64/Dockerfile SGLang-podman-qwen38flashnext-cu129-amd64
-	@podman tag oicm/sglang:qwen38flashnext-cu129-amd64 localhost/oicm/sglang:qwen38flashnext-cu129-amd64
+build-sglang-podman-qwen4: # Build the Qwen4 SGLang CUDA 13.0 image from the locally pulled qwen4 base
+	@podman build --pull=never --platform=linux/amd64 -t oicm/sglang:qwen4-cu130-amd64 -f SGLang-podman-qwen4-cu130-amd64/Dockerfile SGLang-podman-qwen4-cu130-amd64
+	@podman tag oicm/sglang:qwen4-cu130-amd64 localhost/oicm/sglang:qwen4-cu130-amd64
+
+verify-sglang-podman-qwen4: # Offline checks for the Qwen4 image (no GPU or model required)
+	@podman run --rm --entrypoint python3 oicm/sglang:qwen4-cu130-amd64 -c "import sglang; print('SGLang:', sglang.__version__)"
+	@podman run --rm -e HOME=/tmp --entrypoint sglang oicm/sglang:qwen4-cu130-amd64 serve --model-type llm --help >/dev/null && echo '  ok: unified LLM serve CLI'
+	@podman run --rm --entrypoint bash oicm/sglang:qwen4-cu130-amd64 -n /app/startup.sh && echo '  ok: startup.sh syntax'
+
+# First publication uses the durable Docker archive -> public HF -> bastion hfs3 ->
+# MinIO -> containerd -> Harbor relay. The publisher validates the source image
+# and archive, then calls upload-public-hf.py with the protected write token.
+deliver-sglang-podman-qwen4: # Export and publish Qwen4 Docker archive to public HF relay
+	@SGLang-podman-qwen4-cu130-amd64/scripts/publish_docker_archive.py
+
+continue-sglang-podman-qwen4: # Complete Qwen4 MinIO -> containerd -> Harbor from the HF mirror
+	@SGLang-podman-qwen4-cu130-amd64/scripts/complete_harbor.py $(ARGS)
+
+verify-sglang-podman-qwen4-harbor: # Read-only Qwen4 Harbor manifest/config verification
+	@SGLang-podman-qwen4-cu130-amd64/scripts/verify-alain.py --insecure-registry $(ARGS)
+
+push-sglang-podman-qwen4: # Direct Qwen4 push to Al Ain Harbor (measured slow; recovery only)
+	@REGISTRY='registry.adeoaiengine.ecouncil.ae' DIRECT_PUSH_CONFIRMED_ALLOW_SLOW=required EXTRA_FLAGS='--tls-verify=false' \
+	SGLang-podman-qwen4-cu130-amd64/scripts/harbor-auth.sh push-only localhost/oicm/sglang:qwen4-cu130-amd64
 
 build-sglang-podman-dev-dsv41: # Build SGLang dev-dsv41 image (DeepSeek V4.1, cu130, lmsysorg/sglang:dev-dsv41 base)
 	@podman build --platform=linux/amd64 -t oicm/sglang:dev-dsv41-cu130-amd64 -f SGLang-podman-dev-dsv41-cu130-amd64/Dockerfile SGLang-podman-dev-dsv41-cu130-amd64
 	@podman tag oicm/sglang:dev-dsv41-cu130-amd64 localhost/oicm/sglang:dev-dsv41-cu130-amd64
+
+build-sglang-podman-0.5.20-cu130: # Build custom model server image for SGLang v0.5.20 (CUDA 13.0 base, quiet startup harness)
+	@podman build --platform=linux/amd64 -t oicm/sglang:0.5.20-cu130-amd64 -f SGLang-podman-v0.5.20-cu130-amd64/Dockerfile SGLang-podman-v0.5.20-cu130-amd64
+	@podman tag oicm/sglang:0.5.20-cu130-amd64 localhost/oicm/sglang:0.5.20-cu130-amd64
+
+push-sglang-podman-0.5.20-cu130: # Tag + push SGLang v0.5.20 cu130 image to Al Ain Harbor
+	@podman tag localhost/oicm/sglang:0.5.20-cu130-amd64 registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/mlops/mlops-serving/sglang:0.5.20-cu130-amd64
+	@podman push --tls-verify=false registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/mlops/mlops-serving/sglang:0.5.20-cu130-amd64
 
 build-sglang-podman-0.5.21-cu130: # Build custom model server image for SGLang v0.5.21 (CUDA 13.0 base, quiet startup harness)
 	@podman build --platform=linux/amd64 -t oicm/sglang:0.5.21-cu130-amd64 -f SGLang-podman-v0.5.21-cu130-amd64/Dockerfile SGLang-podman-v0.5.21-cu130-amd64
@@ -283,7 +238,6 @@ verify-ds41h-r12-cu130: # Offline check: commit pin, venv versions, native artif
 	@podman run --rm --entrypoint bash oicm/ds41h:r12-cu130-amd64 -c \
 		"bash -n /app/startup.sh && bash -n /app/runtime.sh && python3 -c 'import ast;ast.parse(open(\"/app/arg_normalizer.py\").read())' && echo '  ok: bash -n + python parse'"
 
-
 # The completed 2026-11-11 artifact did NOT use the old OCI-directory relay.
 # This target is an intentional first-HF-publication entry point: an existing
 # worktree tar is checked by expected raw SHA256 and source image config before
@@ -359,7 +313,6 @@ build-cputests: # Build CPU + Silero-VAD diagnostic image
 
 build-diagnostics: # Build lightweight OICM diagnostic image
 	@podman build --platform=linux/amd64 -t oicm/diagnostics:latest -f diagnostics/Dockerfile diagnostics
-
 
 # podman save -o diagnostics-oicm.tar localhost/oicm/diagnostics:latest
 # rsync -vP --append-verify -e "ssh -c aes128-gcm@openssh.com" diagnostics-oicm.tar adeo@10.34.104.99:/home/adeo

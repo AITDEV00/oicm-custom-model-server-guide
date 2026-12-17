@@ -1,0 +1,18 @@
+# Run on oiadmin@10.34.104.99 from /home/oiadmin/hfs3-runs.
+# Credentials: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY only; never store them here.
+repo: maxJasper/sglang-qwen4-cu130-amd64
+revision: 0362047393cfbe9363d25d4a3f695935b433e7e4
+bucket: oi-deployment-files
+prefix: runtime/sglang-qwen4-cu130-amd64-hf
+endpoint: https://minio-api.adeoaiengine.ecouncil.ae
+region: us-east-1
+insecure: true
+part_size: 16M
+workers: 24
+retries: 8
+verify: hash
+journal: /home/oiadmin/hfs3-runs/sglang-qwen4-cu130-amd64.db
+manifest_file: manifest.sha256
+adopt_orphans: true
+adopt_existing: true
+ready_marker: true
