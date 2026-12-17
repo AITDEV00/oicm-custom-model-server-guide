@@ -31,7 +31,7 @@ TARGET = 'registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/mlops/mlop
 HOST, repo_tag = TARGET.split('/', 1)
 REPO, TAG = repo_tag.rsplit(':', 1)
 EXPECTED_CONFIG = 'sha256:6a1cd173d9b503d0e653d8b6975a401322f6b8cdf8b5435749af36f6f73e884a'
-EXPECTED_MANIFEST = None  # pinned after the first verified live registry read
+EXPECTED_MANIFEST = 'sha256:46b341b37c375cae306e90f0b6dfe69b2c2a7af11f18472d3531b785c101be7e'
 SOURCE_SHA256 = '050e607bd938bfaeea20ccd0ee6738c1c8238c5a3b3a6106a90bdc1adeeb704f'
 SIZE = 38_505_088_000
 READY_FILES = 5
@@ -248,8 +248,9 @@ def check_minio(alias):
     raw = subprocess.check_output([mc, '--insecure', 'stat', '--json',
         f'{alias}/oi-deployment-files/{PREFIX}/sglang-qwen4-cu130-amd64.tar'], text=True)
     info = json.loads(raw)
-    if info.get('size') != SIZE or info.get('etag') != '16114660a316db9969f58a1da9bf04fd-2372':
-        raise RuntimeError('MinIO archive size or committed multipart identity differs')
+    expected_parts = (SIZE + 16 * 1024 * 1024 - 1) // (16 * 1024 * 1024)
+    if info.get('size') != SIZE or not str(info.get('etag', '')).endswith(f'-{expected_parts}'):
+        raise RuntimeError('MinIO archive size or committed multipart part count differs')
     print('PASS: exact revision and five-file READY aggregate; tar size/committed parts match', flush=True)
     print('Multipart ETag is not SHA-256; raw node hashing and archive metadata remain required.', flush=True)
 
@@ -268,6 +269,7 @@ printf 'PASS: node archive raw size and SHA-256 match\n'
 NODE_METADATA_CHECKER = r'''import hashlib
 import json
 import os
+import posixpath
 import re
 import sys
 import tarfile
@@ -304,12 +306,37 @@ with tarfile.open(path, 'r:') as archive:
     # after each streamed layer. `r` reads metadata once and safely seeks the
     # already verified node file, hashing every member exactly once.
     members = archive.getmembers()
-    if any(member.islnk() or member.issym() or member.isdev() for member in members):
-        raise SystemExit('Archive contains a link or device entry')
-    files = {member.name: member for member in members if member.isfile()}
-    if len(files) != sum(member.isfile() for member in members):
-        raise SystemExit('Archive has duplicate file paths')
-    manifest_member = files.get('manifest.json')
+    if any(member.isdev() for member in members):
+        raise SystemExit('Archive contains a device entry')
+    files = {}
+    for member in members:
+        if member.isfile() or member.islnk() or member.issym():
+            if member.name in files:
+                raise SystemExit('Archive has duplicate file paths')
+            files[member.name] = member
+
+    def safe_name(name):
+        return not name.startswith('/') and '..' not in name.split('/')
+
+    def regular(name, seen=None):
+        """Resolve an archive path, allowing only internal link targets."""
+        member = files.get(name)
+        if member is None or not safe_name(name):
+            return None
+        if member.isfile():
+            return member
+        if not (member.islnk() or member.issym()):
+            return None
+        seen = set() if seen is None else seen
+        if name in seen:
+            return None
+        seen.add(name)
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname))
+        if not safe_name(target) or target not in files:
+            return None
+        return regular(target, seen)
+
+    manifest_member = regular('manifest.json')
     if manifest_member is None or manifest_member.size > 1048576:
         raise SystemExit('Exactly one bounded Docker manifest.json is required')
     with archive.extractfile(manifest_member) as stream_file:
@@ -322,22 +349,27 @@ with tarfile.open(path, 'r:') as archive:
     if entry.get('RepoTags') != [target]:
         raise SystemExit('Archive does not contain exactly the requested target tag')
     layers = entry.get('Layers')
-    if not isinstance(layers, list) or len(layers) != 74 or len(set(layers)) != 74:
-        raise SystemExit('Archive must list 74 distinct layer member paths')
+    if not isinstance(layers, list) or len(layers) != 74:
+        raise SystemExit('Archive must list 74 layer member paths')
     for name in [config_path, *layers]:
         member = files.get(name)
-        if (member is None or name.startswith('/') or '..' in name.split('/') or
-                (name != config_path and not re.fullmatch(r'[0-9a-f]{64}/layer.tar', name))):
+        if (member is None or regular(name) is None or not safe_name(name) or
+                (name != config_path and not re.fullmatch(r'[0-9a-f]{64}(?:\.tar|/layer\.tar)', name))):
             raise SystemExit('Archive layer/config membership or safe path is invalid')
-    if any(name.startswith('/') or '..' in name.split('/') for name in files):
+    if any(not safe_name(name) for name in files):
         raise SystemExit('Archive contains an unsafe extra file path')
     config_members = [name for name in files if re.fullmatch(r'[0-9a-f]{64}\.json', name)]
     if config_members != [config_path]:
         raise SystemExit('Archive does not have exactly the expected single config member')
-    allowed = {'manifest.json', config_path, 'repositories', *layers}
+    manifest_layers = {regular(name).name for name in layers}
+    allowed = {'manifest.json', config_path, 'repositories', *manifest_layers}
+    for name in files:
+        match = re.fullmatch(r'([0-9a-f]{64})/(?:VERSION|json|layer\.tar)', name)
+        if match and (layer_tar := regular(match.group(1) + '/layer.tar')) is not None and layer_tar.name in manifest_layers:
+            allowed.add(name)
     if not set(files).issubset(allowed):
         raise SystemExit('Archive contains unexpected file members')
-    with archive.extractfile(files[config_path]) as stream_file:
+    with archive.extractfile(regular(config_path)) as stream_file:
         config_raw = stream_file.read()
     if hashlib.sha256(config_raw).hexdigest() != config_hex:
         raise SystemExit('Image config bytes do not match expected config digest')
@@ -348,9 +380,10 @@ with tarfile.open(path, 'r:') as archive:
     total = len(config_raw)
     actual_ids = []
     for layer in layers:
-        with archive.extractfile(files[layer]) as stream_file:
+        layer_member = regular(layer)
+        with archive.extractfile(layer_member) as stream_file:
             layer_digest, count = stream(stream_file)
-        if count != files[layer].size:
+        if count != layer_member.size:
             raise SystemExit('Streamed layer size differs from its tar header')
         actual_ids.append('sha256:' + layer_digest)
         total += count

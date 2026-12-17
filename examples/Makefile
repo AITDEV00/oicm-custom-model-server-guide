@@ -32,8 +32,14 @@ verify-sglang-podman-qwen4: # Offline checks for the Qwen4 image (no GPU or mode
 deliver-sglang-podman-qwen4: # Export and publish Qwen4 Docker archive to public HF relay
 	@SGLang-podman-qwen4-cu130-amd64/scripts/publish_docker_archive.py
 
-continue-sglang-podman-qwen4: # Complete Qwen4 MinIO -> containerd -> Harbor from the HF mirror
+continue-sglang-podman-qwen4: # Complete Qwen4 MinIO -> containerd -> Harbor; first run ARGS='--skip-download --insecure-registry'
 	@SGLang-podman-qwen4-cu130-amd64/scripts/complete_harbor.py $(ARGS)
+
+deliver-sglang-podman-qwen4-oci: # Low-delta OCI-directory MinIO relay; no monolithic tar download
+	@SGLang-podman-qwen4-cu130-amd64/scripts/deliver-image.sh \
+		localhost/oicm/sglang:qwen4-cu130-amd64 \
+		openinnovationai/platform/mlops/mlops-serving/sglang \
+		qwen4-cu130-amd64
 
 verify-sglang-podman-qwen4-harbor: # Read-only Qwen4 Harbor manifest/config verification
 	@SGLang-podman-qwen4-cu130-amd64/scripts/verify-alain.py --insecure-registry $(ARGS)

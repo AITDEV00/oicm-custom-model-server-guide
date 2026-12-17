@@ -34,15 +34,22 @@ The cold transfer uses the verified route:
 **durable Podman Docker archive → public HF relay → Al Ain bastion `hfs3` →
 MinIO → staging node containerd → Harbor**.
 
+Delivery completed on 2026-12-17. Harbor serves manifest
+`sha256:46b341b37c375cae306e90f0b6dfe69b2c2a7af11f18472d3531b785c101be7e`;
+the config and all 74 layer diff IDs match the local image.
+
 ```bash
 # On the workstation
 make deliver-sglang-podman-qwen4       # guard/export + HF publication
 # On oiadmin@10.34.104.99 in ~/hfs3-runs
 hfs3 --config /home/oiadmin/hfs3-runs/sglang-qwen4-cu130-amd64.yaml
 # Back on the workstation after the MinIO READY marker exists
-make continue-sglang-podman-qwen4 ARGS='--retry-push --insecure-registry'
+make continue-sglang-podman-qwen4 ARGS='--skip-download --insecure-registry'
 make verify-sglang-podman-qwen4-harbor
 ```
+
+For an already-imported node image where only the registry push/readback must
+be repeated, use `ARGS='--retry-push --insecure-registry'`.
 
 `scripts/complete_harbor.py` refuses to re-transfer when the exact imported node
 archive and target descriptor are already present. `ctr` 1.7.28 requires Basic

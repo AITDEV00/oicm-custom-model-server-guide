@@ -23,13 +23,20 @@
     "file_count": 5,
     "total_bytes": 38505090733,
     "lfs_sha256_matches_source_raw_archive": true,
-    "public_repo": true
+    "public_repo": true,
+    "bastion_config_main_path": "hfs3-qwen4-cu130-amd64.yaml"
   },
   "minio": {
     "bucket": "oi-deployment-files",
     "prefix": "runtime/sglang-qwen4-cu130-amd64-hf",
     "journal": "/home/oiadmin/hfs3-runs/sglang-qwen4-cu130-amd64.db",
-    "status": "pending bastion hfs3"
+    "status": "READY",
+    "ready_file": "_READY.json",
+    "ready_bytes": 38505090733,
+    "ready_files": 5,
+    "ready_completed_at": "2026-12-17T11:54:58Z",
+    "archive_etag": "ce7147d7edea2872654d55e68c2e6167-2296",
+    "verified": "hash"
   },
   "node": {
     "pod": "pause-push/img-staging-qwen4",
@@ -37,10 +44,37 @@
     "archive_path": "/host/tmp/sglang-qwen4-cu130-amd64.tar",
     "containerd_socket": "/run/containerd/containerd.sock",
     "namespace": "k8s.io",
-    "status": "pending"
+    "status": "imported",
+    "archive_sha256_verified": true,
+    "manifest_digest": "sha256:46b341b37c375cae306e90f0b6dfe69b2c2a7af11f18472d3531b785c101be7e"
   },
   "harbor": {
-    "status": "pending",
-    "api": "OCI Distribution /v2/<repository>/manifests/qwen4-cu130-amd64"
+    "status": "published_and_verified",
+    "api": "OCI Distribution /v2/<repository>/manifests/qwen4-cu130-amd64",
+    "manifest_digest": "sha256:46b341b37c375cae306e90f0b6dfe69b2c2a7af11f18472d3531b785c101be7e",
+    "config_digest": "sha256:6a1cd173d9b503d0e653d8b6975a401322f6b8cdf8b5435749af36f6f73e884a",
+    "layer_diff_ids_verified": 74,
+    "verified_at": "2026-12-17T12:17:48Z"
+  },
+  "delivery_completed_at": "2026-12-17T12:17:48Z",
+  "oicm": {
+    "model_server_id": "ce9248da-a7c9-45c4-9419-92a97b9d7776",
+    "name": "SGLang",
+    "tag": "qwen4-cu130-amd64",
+    "family": "SGLang",
+    "enabled": true,
+    "devices": {
+      "nvidia": "openinnovationai/platform/mlops/mlops-serving/sglang:qwen4-cu130-amd64"
+    },
+    "task_types": [
+      "Text Generation",
+      "Image-Text-to-Text",
+      "Text Embedding"
+    ],
+    "health_check_endpoint": "/health",
+    "startup_command": null,
+    "server_arguments": 60,
+    "registered_at": "2026-12-17T13:55:00Z",
+    "config_profile": "onboarding/sglang-qwen4 (1.0.0 flag surface, all 60 verified in image)"
   }
 }
