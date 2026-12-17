@@ -115,7 +115,7 @@ These changes are **not** merely performance tuning:
    unmanaged app.
 
 The authoritative deployment updater is
-[`deploy/AL_AIN/llm/deepseek/oicm1101-deploy-mod-deepseek-v4.1-flash-ds41h-h200x4.sh`](https://github.com/AITDEV00/devops-custom-models/blob/main/deploy/AL_AIN/llm/deepseek/oicm1101-deploy-mod-deepseek-v4.1-flash-ds41h-h200x4.sh)
+[`deploy/AL_AIN/oicm1101/llm/deepseek/oicm1101-deploy-mod-deepseek-v4.1-flash-ds41h-h200x4.sh`](https://github.com/AITDEV00/devops-custom-models/blob/main/deploy/AL_AIN/oicm1101/llm/deepseek/oicm1101-deploy-mod-deepseek-v4.1-flash-ds41h-h200x4.sh)
 in the deployment repo. It pins the exact immutable digest, sets public ID and
 existing OICM mount semantics, merges last-value-wins context argument, applies
 engine/memory/job configuration while **retaining readiness and no liveness**.
@@ -185,4 +185,4 @@ runtime sidecar is a prereq of the accepted service.
 The accompanying live evidence folder records exact flags/environment, full
 metrics, sanitized native startup/lifecycle, source hashes, and capacity/log
 limitations:
-[`ds41h-h200x4-20261214`](https://github.com/AITDEV00/devops-custom-models/blob/main/deploy/AL_AIN/llm/deepseek/evidence/ds41h-h200x4-20261214/README.md).
+[`ds41h-h200x4-20261214`](https://github.com/AITDEV00/devops-custom-models/blob/main/deploy/AL_AIN/oicm1101/llm/deepseek/evidence/ds41h-h200x4-20261214/README.md).

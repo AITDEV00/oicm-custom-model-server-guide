@@ -436,7 +436,7 @@ Deploy the printed digest explicitly, not the mutable tag:
 
 ```bash
 DS41H_DIGEST=sha256:<verified-manifest> bash \
-  ../devops-custom-models/deploy/AL_AIN/llm/deepseek/oicm1101-deploy-mod-deepseek-v4.1-flash-ds41h-h200x4.sh
+  ../devops-custom-models/deploy/AL_AIN/oicm1101/llm/deepseek/oicm1101-deploy-mod-deepseek-v4.1-flash-ds41h-h200x4.sh
 ```
 
 The path above is relative to this example directory. From the shared workspace
