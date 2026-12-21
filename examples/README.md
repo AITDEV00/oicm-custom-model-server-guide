@@ -31,6 +31,7 @@ deployed; recoverable from git history).
 |---|---|---|
 | `vLLM-podman-0.24.0-cu129-amd64` | `oicm/vllm:0.24.0-cu129` | matches deployed `adeo-vllm:0.24.0-cu129` |
 | `vLLM-podman-0.27.1-cu129-amd64` | `oicm/vllm:0.27.1-cu129` | matches deployed `adeo-vllm:0.27.1-cu129` |
+| `vLLM-podman-qwen4-cu132-amd64` | `oicm/vllm:qwen4-cu132-amd64` | Qwen4; official `vllm/vllm-openai:qwen4` base + DP-idle-MTP fix `89baea19a4` and parser drop-info memoization `254f5daec0`, OCI/MinIO relay |
 | `vLLM-podman-vibevoice-awq-0.27.1-cu129-amd64` | `oicm/vllm:vibevoice-awq` | VibeVoice ASR (AWQ int4) on vLLM 0.27.1 |
 | `vLLM-m2-vendor-fp8patch-cu128-amd64` | vendor fp8 patch recipe | |
 

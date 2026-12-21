@@ -1,0 +1,46 @@
+{
+  "recorded_date": "2026-12-18",
+  "artifact_kind": "single-image OCI-directory refresh; no model weights",
+  "image": "registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/mlops/mlops-serving/vllm:qwen4-cu132-amd64",
+  "local_image": "localhost/oicm/vllm:qwen4-cu132-amd64",
+  "platform": "linux/amd64",
+  "upstream_base": "docker.io/vllm/vllm-openai:qwen4",
+  "upstream_base_repo_digest": "sha256:5db74326d369be645e368454e81e0fd46e5bc0b383996254838bd776ebcd88ae",
+  "vllm_version": "0.1.dev26393+gf247de72b",
+  "vllm_commit": "f247de72ba79b767ef778ec3b8ae042f77f56c13",
+  "cuda_version": "13.2.1",
+  "torch_version": "2.14.0+cu132",
+  "python_version": "3.14",
+  "image_config_digest": "sha256:34032d36f8e1c4bbce02a3b03f6234ca662e7c1a6e3b4a217c2d7e0c043804d1",
+  "image_id": "34032d36f8e1c4bbce02a3b03f6234ca662e7c1a6e3b4a217c2d7e0c043804d1",
+  "local_size_bytes": 24986657102,
+  "layers": 49,
+  "harbor": {
+    "status": "published_and_verified",
+    "manifest_digest": "sha256:5ed63ac993646ef375fb90beb4149969d2c7263cc9d60fa98b2bbd78ac523798",
+    "config_digest": "sha256:34032d36f8e1c4bbce02a3b03f6234ca662e7c1a6e3b4a217c2d7e0c043804d1",
+    "compressed_layer_bytes": 9968588623,
+    "layer_diff_ids_verified": 49,
+    "verified_at": "2026-12-18T21:46:00Z"
+  },
+  "delivery": {
+    "route": "node containerd OCI cache low-delta refresh -> Harbor (only 5 changed/new OCI files; base layers reused in registry)",
+    "staging_namespace": "pause-push",
+    "staging_pod": "img-staging-vllm-qwen4",
+    "staging_node": "adeo-gpu-02",
+    "node_oci_cache": "/host/tmp/vllm-qwen4-cu132-amd64.oci",
+    "changed_oci_files": 5,
+    "changed_oci_bytes_approx": 84703,
+    "push_seconds": 0.3,
+    "completed_at": "2026-12-18T21:44:00Z"
+  },
+  "patches": [
+    "89baea19a4 (PR #64878, MRV2 preserve MTP query lengths in idle DP batches)",
+    "254f5daec0 (PR #63161, memoize parser-engine drop info across requests)"
+  ],
+  "oicm": {
+    "model_server_deployed": true,
+    "deployment_id": "j-f22b3172-cf41-4496-b21a-cab34a84b5ae",
+    "model_weights_baked": false
+  }
+}

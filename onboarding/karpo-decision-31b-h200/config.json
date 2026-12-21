@@ -1,0 +1,42 @@
+{
+  "server_arguments": [
+    {
+      "name": "max_length",
+      "label": "max-length",
+      "required": false,
+      "type": "number",
+      "format": "integer",
+      "default": 32768,
+      "min": 1,
+      "desc": "Maximum sequence length in tokens. The image startup defaults MAX_LENGTH=32768 and passes --max-length; a value selected here is appended via EXTRA_ARGS and takes precedence. Keep 32768 unless workload profiling justifies a change."
+    },
+    {
+      "name": "graphs",
+      "label": "graphs",
+      "required": false,
+      "type": "boolean",
+      "default": false,
+      "desc": "Capture CUDA graphs at load for single-question text requests. Measured on H200: c1 median 34.7 ms / 26.3 req/s vs 87.7 ms / 11.3 req/s eager, with exact answers. Adds ~20 s startup and ~5.3 GiB VRAM; non-single-question and image requests bypass the graphs. Do not combine with --fp8 or --triton-attention on H200."
+    }
+  ],
+  "inference_arguments": [],
+  "tasks_base_url": [
+    {
+      "inference_task": "Zero-Shot Classification",
+      "base_url": "/v1/systemone"
+    },
+    {
+      "inference_task": "Text Classification",
+      "base_url": "/v1/systemone"
+    },
+    {
+      "inference_task": "Generic",
+      "base_url": "/v1/systemone"
+    }
+  ],
+  "supported_auto_scaling_metrics": [
+    "ml_model_concurrent_requests",
+    "num_of_requests_waiting_in_queue"
+  ],
+  "supported_models_architectures": []
+}

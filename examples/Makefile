@@ -13,6 +13,49 @@ build-vllm-podman-0.27.1: ## Build custom model server image for vLLM using Podm
 	@podman build --platform=linux/amd64 --build-arg VLLM_VERSION=0.27.1 -t oicm/vllm:0.27.1 -f vLLM-podman-0.27.1-cu129-amd64/Dockerfile vLLM-podman-0.27.1-cu129-amd64
 	@podman tag oicm/vllm:0.27.1 localhost/oicm/vllm:0.27.1-cu129
 
+# --- vLLM Qwen4 CUDA 13.2 image ---------------------------------------------
+# Derived from the official vllm/vllm-openai:qwen4 release base (CUDA 13.2.1,
+# vLLM 0.1.dev26393+gf247de72b) plus the OICM harness and the DP-idle-MTP
+# (89baea19a4) and parser drop-info memoization (254f5daec0) patches.
+# Build uses --pull=never so the locally verified base cannot be repointed.
+VLLM_QWEN4_DIR    := vLLM-podman-qwen4-cu132-amd64
+VLLM_QWEN4_IMAGE  := localhost/oicm/vllm:qwen4-cu132-amd64
+VLLM_QWEN4_BUILD  := oicm/vllm:qwen4-cu132-amd64
+VLLM_QWEN4_REPO   := openinnovationai/platform/mlops/mlops-serving/vllm
+VLLM_QWEN4_TAG    := qwen4-cu132-amd64
+
+build-vllm-podman-qwen4: # Build the Qwen4 vLLM CUDA 13.2 image from the locally pulled qwen4 base
+	@podman build --pull=never --platform=linux/amd64 -t $(VLLM_QWEN4_BUILD) -f $(VLLM_QWEN4_DIR)/Dockerfile $(VLLM_QWEN4_DIR)
+	@podman tag $(VLLM_QWEN4_BUILD) $(VLLM_QWEN4_IMAGE)
+
+verify-vllm-podman-qwen4: # Offline checks for the Qwen4 vLLM image (no GPU or model required)
+	@echo '--- vllm version ---'
+	@podman run --rm --entrypoint python3 $(VLLM_QWEN4_BUILD) -c "import vllm; v=vllm.__version__; print(v); assert v=='0.1.dev26393+gf247de72b', v"
+	@echo '--- Qwen4Exp model class ---'
+	@podman run --rm --entrypoint python3 $(VLLM_QWEN4_BUILD) -c "from vllm.models.qwen4_exp.nvidia.model import Qwen4ExpForConditionalGeneration as M; print(M.__name__)"
+	@echo '--- vllm serve help (CPU target) ---'
+	@podman run --rm -e HOME=/tmp -e VLLM_TARGET_DEVICE=cpu --entrypoint vllm $(VLLM_QWEN4_BUILD) serve --help >/dev/null && echo '  ok: vllm serve --help'
+	@echo '--- startup syntax ---'
+	@podman run --rm --entrypoint bash $(VLLM_QWEN4_BUILD) -n /app/startup.sh && echo '  ok: startup.sh syntax'
+	@echo '--- arg normalizer ---'
+	@podman run --rm --entrypoint python3 -e HOME=/tmp $(VLLM_QWEN4_BUILD) -c "import sys; sys.path.insert(0,'/app'); import arg_normalizer; r=arg_normalizer.normalize('--tensor-parallel-size 4 --max-model-len=16384'); assert '--tensor-parallel-size=4' in r['tokens'] and '--max-model-len=16384' in r['tokens'], r; print('  ok: arg_normalizer')"
+	@echo '--- runtime user ---'
+	@podman run --rm --entrypoint id $(VLLM_QWEN4_BUILD) | grep -q '^uid=10000' && echo '  ok: uid 10000'
+
+# First publication uses the OCI-directory MinIO -> containerd -> Harbor relay.
+# Reuses standard Podman auth store (or REG_USER/REG_PASS) and prints no secrets.
+deliver-vllm-podman-qwen4: deliver-vllm-podman-qwen4-oci # Ship vLLM Qwen4 image to Al Ain Harbor via MinIO relay
+
+deliver-vllm-podman-qwen4-oci: # Low-delta OCI-directory MinIO relay; no monolithic tar download
+	@$(VLLM_QWEN4_DIR)/scripts/deliver-image.sh $(VLLM_QWEN4_IMAGE) $(VLLM_QWEN4_REPO) $(VLLM_QWEN4_TAG)
+
+verify-vllm-podman-qwen4-harbor: # Read-only Harbor manifest/config/diff_id verification
+	@$(VLLM_QWEN4_DIR)/scripts/verify-harbor.py --insecure-registry --image $(VLLM_QWEN4_IMAGE) --repo $(VLLM_QWEN4_REPO) --tag $(VLLM_QWEN4_TAG) $(ARGS)
+
+push-vllm-podman-qwen4: # Direct vLLM Qwen4 push to Al Ain Harbor (slow; recovery only)
+	@podman tag $(VLLM_QWEN4_IMAGE) registry.adeoaiengine.ecouncil.ae/$(VLLM_QWEN4_REPO):$(VLLM_QWEN4_TAG)
+	@podman push --tls-verify=false registry.adeoaiengine.ecouncil.ae/$(VLLM_QWEN4_REPO):$(VLLM_QWEN4_TAG)
+
 build-sglang-podman-glm-5.3-flash: # Build custom model server image for SGLang (GLM-5.3-Flash) using Podman
 	@podman build --platform=linux/amd64 -t oicm/sglang:glm-5.3-flash-cu129-amd64 -f SGLang-podman-glm-5.3-flash-cu129-amd64/Dockerfile SGLang-podman-glm-5.3-flash-cu129-amd64
 	@podman tag oicm/sglang:glm-5.3-flash-cu129-amd64 localhost/oicm/sglang:glm-5.3-flash-cu129-amd64
@@ -371,3 +414,64 @@ validate-nim-workspace-alias: build-nim-workspace-alias
 
 verify-nim-workspace-alias:
 	@python3 NIM-podman-nemotron-transcribe-1.0.0-amd64/tests/verify-harbor-image.py
+
+# --- Karpo Decision 31B FP8 on H200 (native server + OICM/nginx harness) ------
+# Pin: machinepulse-ai/karpo-decision @ 12e2e686cd67b9a0a7028b342134c10ea885408a
+# Base: pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime (digest pinned).
+# The FP8 checkpoint is pre-quantized: no --fp8 and no --triton-attention on H200.
+KARPO_H200_DIR   := karpo-decision-31b-h200-cu130-amd64
+KARPO_H200_BUILD := oicm/karpo-decision:31b-fp8-cu130-amd64
+KARPO_H200_IMAGE := localhost/oicm/karpo-decision:31b-fp8-cu130-amd64
+KARPO_H200_REPO  := openinnovationai/platform/mlops/mlops-serving/karpo-decision
+KARPO_H200_TAG   := 31b-fp8-cu130-amd64
+KARPO_H200_BATCH_TAG   := 31b-fp8-cu130-amd64-batch
+KARPO_H200_BATCH_BUILD := oicm/karpo-decision:$(KARPO_H200_BATCH_TAG)
+KARPO_H200_BATCH_IMAGE := localhost/oicm/karpo-decision:$(KARPO_H200_BATCH_TAG)
+
+build-karpo-decision-31b-h200: # Build the Karpo Decision 31B FP8 H200 image from the locally pulled base
+	@podman build --pull=never --platform=linux/amd64 -t $(KARPO_H200_BUILD) -f $(KARPO_H200_DIR)/Dockerfile $(KARPO_H200_DIR)
+	@podman tag $(KARPO_H200_BUILD) $(KARPO_H200_IMAGE)
+
+build-karpo-decision-31b-h200-batch: # Build the Karpo H200 image with baked BatchRunner (new immutable tag)
+	@podman build --pull=never --platform=linux/amd64 -t $(KARPO_H200_BATCH_BUILD) -f $(KARPO_H200_DIR)/Dockerfile $(KARPO_H200_DIR)
+	@podman tag $(KARPO_H200_BATCH_BUILD) $(KARPO_H200_BATCH_IMAGE)
+
+verify-karpo-decision-31b-h200: # Offline checks for the Karpo image (no GPU or model required)
+	@echo '--- python stack and pins ---'
+	@podman run --rm --read-only --tmpfs /tmp:rw --entrypoint python3 $(KARPO_H200_BUILD) -c "import torch, torchvision, triton, transformers, accelerate, safetensors, karpo_decision, karpo_decision.serve.server; assert torch.__version__ == '2.14.1+cu130', torch.__version__; assert transformers.__version__ == '5.21.0', transformers.__version__; print('  ok: stack imports and versions')"
+	@echo '--- karpo server CLI ---'
+	@podman run --rm --read-only --tmpfs /tmp:rw -e HOME=/tmp --entrypoint python3 $(KARPO_H200_BUILD) -m karpo_decision.serve.server --help >/dev/null && echo '  ok: karpo_decision.serve.server --help'
+	@echo '--- startup syntax and checkpoint discovery ---'
+	@podman run --rm --read-only --tmpfs /tmp:rw --entrypoint bash $(KARPO_H200_BUILD) -c "bash -n /app/startup.sh; mkdir -p /tmp/model/MachinePulseAI/karpo-decision-31B-FP8; touch /tmp/model/MachinePulseAI/karpo-decision-31B-FP8/decision_config.json /tmp/model/MachinePulseAI/karpo-decision-31B-FP8/config.json /tmp/model/MachinePulseAI/karpo-decision-31B-FP8/readout.safetensors; USE_DATA_VOLUME=True PVC_PATH=/tmp/model KARPO_VALIDATE_ONLY=1 /app/startup.sh | grep -F 'Discovered Karpo checkpoint'" && echo '  ok: startup syntax and discovery'
+	@echo '--- nginx template as uid 10000 ---'
+	@podman run --rm --read-only --tmpfs /tmp:rw --entrypoint bash $(KARPO_H200_BUILD) -c "mkdir -p /tmp/nginx_body /tmp/nginx_proxy /tmp/nginx_fastcgi /tmp/nginx_uwsgi /tmp/nginx_scgi; sed -e 's/__PORT__/8080/g' -e 's/__INTERNAL_PORT__/18440/g' -e 's/__PROXY_READ_TIMEOUT__/65/g' /app/nginx.conf.template > /tmp/nginx.conf; nginx -t -c /tmp/nginx.conf" && echo '  ok: nginx config'
+	@echo '--- runtime user and no weights ---'
+	@podman run --rm --entrypoint id $(KARPO_H200_BUILD) | grep -q '^uid=10000' && echo '  ok: uid 10000'
+	@podman run --rm --entrypoint bash $(KARPO_H200_BUILD) -c 'test ! -e /data-volume && test ! -e /models' && echo '  ok: no model volume baked'
+
+verify-karpo-decision-31b-h200-batch: # Offline checks for the baked-BatchRunner image
+	@echo '--- batch image stack and pins ---'
+	@podman run --rm --read-only --tmpfs /tmp:rw --entrypoint python3 $(KARPO_H200_BATCH_BUILD) -c "import torch, transformers, karpo_decision, karpo_decision.serve.server; assert torch.__version__ == '2.14.1+cu130'; assert transformers.__version__ == '5.21.0'; print('  ok: stack imports and versions')"
+	@echo '--- startup/batch syntax and batch presence ---'
+	@podman run --rm --read-only --tmpfs /tmp:rw --entrypoint bash $(KARPO_H200_BATCH_BUILD) -c "bash -n /app/startup.sh; test -f /app/batch_serve.py; python3 -c \"import ast; ast.parse(open('/app/batch_serve.py').read()); print('  ok: startup and batch_serve.py syntax')\"; mkdir -p /tmp/model/MachinePulseAI/karpo-decision-31B-FP8; touch /tmp/model/MachinePulseAI/karpo-decision-31B-FP8/decision_config.json /tmp/model/MachinePulseAI/karpo-decision-31B-FP8/config.json /tmp/model/MachinePulseAI/karpo-decision-31B-FP8/readout.safetensors; USE_DATA_VOLUME=True PVC_PATH=/tmp/model KARPO_VALIDATE_ONLY=1 /app/startup.sh | grep -F 'Discovered Karpo checkpoint'" && echo '  ok: startup discovery'
+	@echo '--- runtime user and no weights ---'
+	@podman run --rm --entrypoint id $(KARPO_H200_BATCH_BUILD) | grep -q '^uid=10000' && echo '  ok: uid 10000'
+	@podman run --rm --entrypoint bash $(KARPO_H200_BATCH_BUILD) -c 'test ! -e /data-volume && test ! -e /models' && echo '  ok: no model volume baked'
+
+deliver-karpo-decision-31b-h200: deliver-karpo-decision-31b-h200-oci # Ship Karpo image to Al Ain Harbor via MinIO relay
+
+deliver-karpo-decision-31b-h200-oci: # OCI-directory MinIO relay; requires REG_USER/REG_PASS in protected env
+	@$(KARPO_H200_DIR)/scripts/deliver-image.sh $(KARPO_H200_IMAGE) $(KARPO_H200_REPO) $(KARPO_H200_TAG)
+
+deliver-karpo-decision-31b-h200-batch: # Ship baked-BatchRunner Karpo image via MinIO OCI relay
+	@$(KARPO_H200_DIR)/scripts/deliver-image.sh $(KARPO_H200_BATCH_IMAGE) $(KARPO_H200_REPO) $(KARPO_H200_BATCH_TAG)
+
+verify-karpo-decision-31b-h200-harbor: # Read-only Harbor manifest/config/diff_id verification
+	@$(KARPO_H200_DIR)/scripts/verify-harbor.py --insecure-registry --image $(KARPO_H200_IMAGE) --tag $(KARPO_H200_TAG) $(ARGS)
+
+verify-karpo-decision-31b-h200-batch-harbor: # Verify new batch tag in Harbor
+	@$(KARPO_H200_DIR)/scripts/verify-harbor.py --insecure-registry --image $(KARPO_H200_BATCH_IMAGE) --tag $(KARPO_H200_BATCH_TAG) $(ARGS)
+
+push-karpo-decision-31b-h200: # Direct podman push (measured slow; recovery only)
+	@podman tag $(KARPO_H200_IMAGE) registry.adeoaiengine.ecouncil.ae/$(KARPO_H200_REPO):$(KARPO_H200_TAG)
+	@podman push --tls-verify=false registry.adeoaiengine.ecouncil.ae/$(KARPO_H200_REPO):$(KARPO_H200_TAG)

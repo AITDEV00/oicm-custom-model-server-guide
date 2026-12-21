@@ -123,6 +123,8 @@ changes no running workload.
 | `sglang-0.5.23` | Text Generation, Image-Text-to-Text, Text Embedding | SGLang v0.5.23 cu130 amd64 Al Ain image; LoRA on Text Generation. |
 | `sglang-1.0.0` | Text Generation, Image-Text-to-Text, Text Embedding | SGLang v1.0.0 cu130 amd64 Al Ain image; 1.0.0 flag surface (60 args). LoRA on Text Generation. Onboarded 2026-12-08. |
 | `vllm-0.20.0` | Text Generation, Image-Text-to-Text, Text Embedding, Text Ranking, Automatic Speech Recognition | Upstream reference bundle, used here to prove the shared script handles a differently-shaped engine. |
+| `vllm-qwen4` | Text Generation, Image-Text-to-Text, Text Embedding, Text Ranking | Al Ain vLLM Qwen4 cu132 amd64 image; 54 flags verified against the image; 436 architectures; onboarded 2026-12-18. |
+| `karpo-decision-31b-h200` | Zero-Shot Classification, Text Classification, Generic (all -> `/v1/systemone`) | Native + baked BatchRunner Karpo Decision 31B FP8 H200 image (`31b-fp8-cu130-amd64-batch`); OICM Default family; onboarded 2026-12-18 (`cf0c1bf4-db38-46f6-869b-c7bb6f338237`), replacing prior entries. `Zero-Shot Classification` is accepted by the model-server API even though the `/api/v1/model_servers/tasks` helper omits it. |
 
 ## Provenance
 
