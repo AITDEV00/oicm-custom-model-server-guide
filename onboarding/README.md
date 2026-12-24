@@ -119,9 +119,11 @@ changes no running workload.
 
 | Engine | Task types | Notes |
 |---|---|---|
+| `flide-0.2.5` | Zero-Shot Classification, Text Classification, Generic | Generic Flide 0.2.5 cu130 amd64 System One image (`/v1/systemone`); H200 FP8 target `vllm-sr/d3-turbo-FP8`; metrics disabled (no `/metrics`). |
 | `nim-nemotron-transcribe-1.0.0` | Automatic Speech Recognition | NVIDIA NIM vendor image. Needs a materialized NIM workspace on the PVC. No GPU boot yet — resources unmeasured. |
 | `sglang-0.5.23` | Text Generation, Image-Text-to-Text, Text Embedding | SGLang v0.5.23 cu130 amd64 Al Ain image; LoRA on Text Generation. |
 | `sglang-1.0.0` | Text Generation, Image-Text-to-Text, Text Embedding | SGLang v1.0.0 cu130 amd64 Al Ain image; 1.0.0 flag surface (60 args). LoRA on Text Generation. Onboarded 2026-12-08. |
+| `sglang-glm-5.4` | Text Generation, Image-Text-to-Text, Text Embedding | SGLang GLM-5.4 day-0 image (`lmsysorg/sglang:glm-5.4`, CUDA 13.4, amd64); 72-arg GLM-5.4 surface (MTP/adaptive, DCP, priority scheduling, MegaMoE backends). |
 | `vllm-0.20.0` | Text Generation, Image-Text-to-Text, Text Embedding, Text Ranking, Automatic Speech Recognition | Upstream reference bundle, used here to prove the shared script handles a differently-shaped engine. |
 
 ## Provenance

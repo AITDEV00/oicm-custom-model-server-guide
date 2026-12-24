@@ -188,6 +188,112 @@ verify-sglang-podman-1.0.0-cu130: # Offline check: image version + sglang serve 
 	@echo '--- harness syntax (no GPU path) ---'
 	@podman run --rm --entrypoint bash oicm/sglang:1.0.0-cu130-amd64 -n /app/startup.sh && echo '  ok: bash -n'
 
+# --- Flide 0.2.5 (generic System One engine, CUDA 13.0, H200) -----------------
+#
+# Generic Flide 0.2.5 image: weights stay on the OICM PVC, startup.sh discovers
+# the checkpoint, maps MODEL_ID -> --name, pins caches to /tmp, and auto-detects
+# stored compressed-tensors FP8 (needed for vllm-sr/d3-turbo-FP8 on Flide 0.2.5).
+#
+# Harbor target: registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/
+#   mlops/mlops-serving/flide:0.2.5-cu130-amd64
+FLIDE_DIR   := Flide-podman-0.2.5-cu130-amd64
+FLIDE_TAG   := 0.2.5-cu130-amd64
+FLIDE_IMAGE := localhost/oicm/flide:$(FLIDE_TAG)
+FLIDE_REPO  := openinnovationai/platform/mlops/mlops-serving/flide
+
+.PHONY: build-flide-podman-0.2.5-cu130 verify-flide-podman-0.2.5-cu130 \
+	deliver-flide-podman-0.2.5-cu130 push-flide-podman-0.2.5-cu130 \
+	verify-flide-podman-0.2.5-cu130-harbor
+
+build-flide-podman-0.2.5-cu130: # Build OICM Flide 0.2.5 image (CUDA 13.0, amd64; layer-cache friendly)
+	@podman build --pull=missing --platform=linux/amd64 -t oicm/flide:$(FLIDE_TAG) -f $(FLIDE_DIR)/Dockerfile $(FLIDE_DIR)
+	@podman tag oicm/flide:$(FLIDE_TAG) $(FLIDE_IMAGE)
+
+verify-flide-podman-0.2.5-cu130: # Offline check: versions/imports, flide serve flags, harness syntax, OICM contract
+	@echo '--- image versions/imports ---'
+	@podman run --rm --entrypoint python3 $(FLIDE_IMAGE) -c "from importlib.metadata import version; import flide, torch, torchvision, transformers; print('flide', version('flide')); print('torch', torch.__version__); print('torchvision', torchvision.__version__); print('transformers', transformers.__version__)"
+	@echo '--- pip check ---'
+	@podman run --rm --entrypoint python3 $(FLIDE_IMAGE) -m pip check
+	@echo '--- flide serve help ---'
+	@podman run --rm --entrypoint flide $(FLIDE_IMAGE) serve --help >/dev/null && echo '  ok: flide serve --help'
+	@echo '--- harness syntax ---'
+	@podman run --rm --entrypoint bash $(FLIDE_IMAGE) -n /app/startup.sh && echo '  ok: bash -n'
+	@echo '--- arg normalizer ---'
+	@podman run --rm --entrypoint bash $(FLIDE_IMAGE) -c "EXTRA_ARGS='--quantize fp8 --tp 1' python3 -m arg_normalizer --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert \"--quantize=fp8\" in d[\"tokens\"] and \"--tp=1\" in d[\"tokens\"], d; print(\"  ok: normalizer\")'"
+	@echo '--- startup dry-run (FP8 auto-detect, MODEL_ID, fixed port) ---'
+	@podman run --rm --entrypoint bash $(FLIDE_IMAGE) -c 'mkdir -p /tmp/model; printf "%s" "{\"quantization_config\":{\"quant_method\":\"compressed-tensors\",\"format\":\"float-quantized\",\"config_groups\":{\"g\":{\"weights\":{\"num_bits\":8}}}}}" > /tmp/model/config.json; PVC_PATH=/tmp MODEL_ID=test/model FLIDE_SKIP_GPU_CHECK=1 FLIDE_DRY_RUN=1 /app/startup.sh | tee /tmp/startup.out; grep -q -- "--quantize=fp8" /tmp/startup.out && grep -q -- "--name=test/model" /tmp/startup.out && grep -q -- "--port=8080" /tmp/startup.out && echo "  ok: startup dry-run"'
+	@echo '--- image contract ---'
+	@img_user=$$(podman image inspect --format '{{.Config.User}}' $(FLIDE_IMAGE)); \
+	 img_ports=$$(podman image inspect --format '{{json .Config.ExposedPorts}}' $(FLIDE_IMAGE)); \
+	 img_entry=$$(podman image inspect --format '{{json .Config.Entrypoint}}' $(FLIDE_IMAGE)); \
+	 test "$$img_user" = "10000" || { echo "FAIL: User=$$img_user (want 10000)"; exit 1; }; \
+	 echo "$$img_ports" | grep -q '8080/tcp' || { echo "FAIL: ExposedPorts=$$img_ports"; exit 1; }; \
+	 echo "$$img_entry" | grep -q '/app/startup.sh' || { echo "FAIL: Entrypoint=$$img_entry"; exit 1; }; \
+	 echo "  ok: User=10000 ExposedPorts=8080/tcp Entrypoint=/app/startup.sh"
+
+deliver-flide-podman-0.2.5-cu130: # Ship Flide image to Al Ain Harbor via MinIO relay (idempotent, resumable)
+	@$(FLIDE_DIR)/deliver-image.sh $(FLIDE_IMAGE) $(FLIDE_REPO) $(FLIDE_TAG)
+
+push-flide-podman-0.2.5-cu130: # Direct podman push fallback (slow, no layer dedupe; prefer deliver-)
+	@podman tag $(FLIDE_IMAGE) registry.adeoaiengine.ecouncil.ae/$(FLIDE_REPO):$(FLIDE_TAG)
+	@podman push --tls-verify=false registry.adeoaiengine.ecouncil.ae/$(FLIDE_REPO):$(FLIDE_TAG)
+
+verify-flide-podman-0.2.5-cu130-harbor: # Read-only Harbor check: manifest and layer diff_ids vs the local image
+	@$(FLIDE_DIR)/verify-harbor.py --insecure-registry \
+		--image $(FLIDE_IMAGE) --repo $(FLIDE_REPO) --tag $(FLIDE_TAG) $(ARGS)
+
+# --- SGLang GLM-5.4 (CUDA 13.4 day-0 image, B300 / Blackwell Ultra) -----------
+#
+# OICM wrapper over lmsysorg/sglang:glm-5.4 (pinned by amd64 digest). Weights
+# stay on the OICM PVC; startup.sh discovers the checkpoint, pins caches to
+# /tmp, maps MODEL_ID -> --served-model-name, and launches `sglang serve`.
+#
+# Harbor target: registry.adeoaiengine.ecouncil.ae/openinnovationai/platform/
+#   mlops/mlops-serving/sglang:glm-5.4-cu134-amd64
+SGLANG_GLM54_DIR   := SGLang-podman-glm-5.4-cu134-amd64
+SGLANG_GLM54_TAG   := glm-5.4-cu134-amd64
+SGLANG_GLM54_IMAGE := localhost/oicm/sglang:$(SGLANG_GLM54_TAG)
+SGLANG_GLM54_REPO  := openinnovationai/platform/mlops/mlops-serving/sglang
+
+.PHONY: build-sglang-podman-glm-5.4 verify-sglang-podman-glm-5.4 \
+	deliver-sglang-podman-glm-5.4 push-sglang-podman-glm-5.4 \
+	verify-sglang-podman-glm-5.4-harbor
+
+build-sglang-podman-glm-5.4: # Build OICM SGLang GLM-5.4 image (CUDA 13.4, amd64; digest-pinned base)
+	@podman build --pull=missing --platform=linux/amd64 -t oicm/sglang:$(SGLANG_GLM54_TAG) -f $(SGLANG_GLM54_DIR)/Dockerfile $(SGLANG_GLM54_DIR)
+	@podman tag oicm/sglang:$(SGLANG_GLM54_TAG) $(SGLANG_GLM54_IMAGE)
+
+verify-sglang-podman-glm-5.4: # Offline check: sglang version/flags, harness syntax, arg normalizer, OICM contract
+	@echo '--- image sglang version ---'
+	@podman run --rm --entrypoint python3 $(SGLANG_GLM54_IMAGE) -c "import sglang; print(sglang.__version__)"
+	@echo '--- GLM-5.4 parser gate (flags, choices, GLM Loop model classes) ---'
+	@podman run --rm --entrypoint python3 $(SGLANG_GLM54_IMAGE) /app/glm54_flags_check.py
+	@echo '--- sglang serve dispatch (--model-type llm --dry-run) ---'
+	@podman run --rm -e HOME=/tmp --entrypoint sglang $(SGLANG_GLM54_IMAGE) serve --model-type llm --dry-run --model-path /tmp 2>/dev/null | grep -q -- 'sglang serve --model-type llm' && echo '  ok: serve dispatch'
+	@echo '--- harness syntax ---'
+	@podman run --rm --entrypoint bash $(SGLANG_GLM54_IMAGE) -n /app/startup.sh && echo '  ok: bash -n'
+	@echo '--- arg normalizer ---'
+	@podman run --rm --entrypoint bash $(SGLANG_GLM54_IMAGE) -c "EXTRA_ARGS='--tp-size 4 --mem-fraction-static 0.88' python3 -m arg_normalizer --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert \"--tp-size=4\" in d[\"tokens\"] and \"--mem-fraction-static=0.88\" in d[\"tokens\"], d; print(\"  ok: normalizer\")'"
+	@echo '--- image contract ---'
+	@img_user=$$(podman image inspect --format '{{.Config.User}}' $(SGLANG_GLM54_IMAGE)); \
+	 img_ports=$$(podman image inspect --format '{{json .Config.ExposedPorts}}' $(SGLANG_GLM54_IMAGE)); \
+	 img_entry=$$(podman image inspect --format '{{json .Config.Entrypoint}}' $(SGLANG_GLM54_IMAGE)); \
+	 test "$$img_user" = "10000" || { echo "FAIL: User=$$img_user (want 10000)"; exit 1; }; \
+	 echo "$$img_ports" | grep -q '8080/tcp' || { echo "FAIL: ExposedPorts=$$img_ports"; exit 1; }; \
+	 echo "$$img_entry" | grep -q '/app/startup.sh' || { echo "FAIL: Entrypoint=$$img_entry"; exit 1; }; \
+	 echo "  ok: User=10000 ExposedPorts=8080/tcp Entrypoint=/app/startup.sh"
+
+deliver-sglang-podman-glm-5.4: # Ship SGLang GLM-5.4 image to Al Ain Harbor via MinIO relay (idempotent, resumable)
+	@$(SGLANG_GLM54_DIR)/deliver-image.sh $(SGLANG_GLM54_IMAGE) $(SGLANG_GLM54_REPO) $(SGLANG_GLM54_TAG)
+
+push-sglang-podman-glm-5.4: # Direct podman push fallback (slow, no layer dedupe; prefer deliver-)
+	@podman tag $(SGLANG_GLM54_IMAGE) registry.adeoaiengine.ecouncil.ae/$(SGLANG_GLM54_REPO):$(SGLANG_GLM54_TAG)
+	@podman push --tls-verify=false registry.adeoaiengine.ecouncil.ae/$(SGLANG_GLM54_REPO):$(SGLANG_GLM54_TAG)
+
+verify-sglang-podman-glm-5.4-harbor: # Read-only Harbor check: manifest and layer diff_ids vs the local image
+	@$(SGLANG_GLM54_DIR)/verify-harbor.py --insecure-registry \
+		--image $(SGLANG_GLM54_IMAGE) --repo $(SGLANG_GLM54_REPO) --tag $(SGLANG_GLM54_TAG) $(ARGS)
+
 # --- ds41h R12.1 (native C++/CUDA FPR engine, DeepSeek-V4.1-Flash) ------------
 #
 # NOT an SGLang release and NOT stock vLLM: ds41h runs vLLM 0.32.0 only as its

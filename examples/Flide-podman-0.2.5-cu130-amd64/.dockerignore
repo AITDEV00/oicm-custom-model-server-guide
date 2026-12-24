@@ -1,0 +1,6 @@
+# Build context is intentionally minimal: only the runtime files are sent to
+# podman. Documentation and Harbor delivery helpers must not invalidate layers.
+*
+!Dockerfile
+!arg_normalizer.py
+!startup.sh

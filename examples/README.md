@@ -122,6 +122,48 @@ as `1000:1000`, and the `NIM_WRITABLE_ROOT` variable is documented for a
 different product. Complements the streaming OICM adapter in
 [`NIM-podman-nemotron-transcribe-1.0.0-amd64/`](NIM-podman-nemotron-transcribe-1.0.0-amd64/README.md).
 
+## Flide 0.2.5 OICM image (H200 / CUDA 13 / System One)
+
+[`Flide-podman-0.2.5-cu130-amd64/`](Flide-podman-0.2.5-cu130-amd64/README.md)
+is the generic Flide 0.2.5 System One serving image for OICM. It runs as
+UID 10000 on port 8080, resolves the model from `$PVC_PATH` (or
+`MODEL_DOWNLOAD_FOLDER`), maps `MODEL_ID` to `--name`, and auto-detects stored
+compressed-tensors FP8 so `vllm-sr/d3-turbo-FP8` is served with `--quantize fp8`
+on H200. The Dockerfile is layered for fast rebuilds and Harbor re-delivery:
+stable OS/user setup, torch/torchvision, flide/transformers, and smoke checks are
+separate cached layers, and the harness files are the last COPY layers. See its
+[`OICM-H200-LAUNCH.md`](Flide-podman-0.2.5-cu130-amd64/OICM-H200-LAUNCH.md)
+for the 1× H200 deployment and verification runbook.
+
+```bash
+# Run from this examples directory.
+make build-flide-podman-0.2.5-cu130
+make verify-flide-podman-0.2.5-cu130
+make deliver-flide-podman-0.2.5-cu130
+make verify-flide-podman-0.2.5-cu130-harbor
+```
+
+Onboarding catalog entry: [`../onboarding/flide-0.2.5/`](../onboarding/flide-0.2.5/README.md).
+
+## SGLang GLM-5.4 OICM image (B300 / CUDA 13.4)
+
+[`SGLang-podman-glm-5.4-cu134-amd64/`](SGLang-podman-glm-5.4-cu134-amd64/README.md)
+wraps the upstream `lmsysorg/sglang:glm-5.4` day-0 image in the OICM harness.
+The base is pinned by amd64 digest and carries the GLM-5.4 Blackwell Ultra
+kernels (CUDA 13.4.1, FlashInfer 0.7.8); the Dockerfile adds only the uid-10000
+runtime user, port 8080, and the `startup.sh` / `arg_normalizer.py` harness.
+Weights stay on the OICM PVC.
+
+```bash
+# Run from this examples directory.
+make build-sglang-podman-glm-5.4
+make verify-sglang-podman-glm-5.4
+make deliver-sglang-podman-glm-5.4
+make verify-sglang-podman-glm-5.4-harbor
+```
+
+Onboarding catalog entry: [`../onboarding/sglang-glm-5.4/`](../onboarding/sglang-glm-5.4/README.md).
+
 ## Getting Help
 
 ```bash 

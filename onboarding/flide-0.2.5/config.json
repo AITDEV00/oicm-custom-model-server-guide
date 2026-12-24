@@ -1,0 +1,58 @@
+{
+  "server_arguments": [
+    {
+      "name": "quantize",
+      "label": "quantize",
+      "required": false,
+      "type": "string",
+      "category": "model",
+      "default": "",
+      "options": [
+        "fp8",
+        "int8"
+      ],
+      "desc": "Flide weight/activation quantization mode (--quantize). Leave empty to auto-detect a stored FP8 checkpoint; startup.sh injects --quantize=fp8 for compressed-tensors FP8 such as vllm-sr/d3-turbo-FP8."
+    },
+    {
+      "name": "tp",
+      "label": "tp",
+      "required": false,
+      "type": "number",
+      "format": "integer",
+      "category": "parallelism",
+      "default": 1,
+      "min": 1,
+      "desc": "Tensor parallelism (--tp). The default 1 fits vllm-sr/d3-turbo-FP8 on a single 143.8 GB H200."
+    },
+    {
+      "name": "max_media_mb",
+      "label": "max-media-mb",
+      "required": false,
+      "type": "number",
+      "format": "float",
+      "category": "model",
+      "default": 64,
+      "min": 1,
+      "desc": "Largest image/video a request may carry in MiB once decoded (--max-media-mb). Flide's own default is 64."
+    }
+  ],
+  "inference_arguments": [],
+  "tasks_base_url": [
+    {
+      "inference_task": "Zero-Shot Classification",
+      "base_url": "/v1/systemone"
+    },
+    {
+      "inference_task": "Text Classification",
+      "base_url": "/v1/systemone"
+    },
+    {
+      "inference_task": "Generic",
+      "base_url": "/v1/systemone"
+    }
+  ],
+  "lora_config": "",
+  "lora_modules_separator": "",
+  "supported_auto_scaling_metrics": [],
+  "supported_models_architectures": []
+}
