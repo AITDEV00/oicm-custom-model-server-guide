@@ -76,11 +76,11 @@ grep -q "\"$MODEL\"\|DeepSeek" "$EVID/models.json" 2>/dev/null || echo "WARN: se
 # Stage 2: FIRST request -- minimal plain chat, thinking=false, no tools, small budget.
 # Long timeout: the first mixed step completes deferred graph precreate (cold JIT).
 json '{"model":"'"$MODEL"'","messages":[{"role":"user","content":"Reply with exactly: OK"}],"max_tokens":32,"chat_template_kwargs":{"thinking":false},"stream":false}' stage2-minimal
-if ! post stage2-minimal 900; then hang_capture stage2-minimal; exit 2; fi
+if ! post stage2-minimal 900 "$EVID/stage2-minimal.json"; then hang_capture stage2-minimal; exit 2; fi
 
 # Stage 3: second sequential request (steady-state liveness, graph replay path).
 json '{"model":"'"$MODEL"'","messages":[{"role":"user","content":"Count from 1 to 5, digits only."}],"max_tokens":48,"chat_template_kwargs":{"thinking":false},"stream":false}' stage3-second
-if ! post stage3-second 300; then hang_capture stage3-second; exit 2; fi
+if ! post stage3-second 300 "$EVID/stage3-second.json"; then hang_capture stage3-second; exit 2; fi
 
 # Stage 4: streaming (SSE) -- tokens must arrive incrementally; bounded.
 json '{"model":"'"$MODEL"'","messages":[{"role":"user","content":"Reply with exactly: S42"}],"max_tokens":32,"chat_template_kwargs":{"thinking":false},"stream":true}' stage4-stream
@@ -97,11 +97,11 @@ grep -q "data:" "$EVID/stage4-stream.out" && grep -qE '"content":"?' "$EVID/stag
 
 # Stage 5: reasoning on (thinking default) -- separate composition, still bounded.
 json '{"model":"'"$MODEL"'","messages":[{"role":"user","content":"What is 17*23? Answer with the number only."}],"max_tokens":256,"stream":false}' stage5-reasoning
-if ! post stage5-reasoning 600; then hang_capture stage5-reasoning; exit 2; fi
+if ! post stage5-reasoning 600 "$EVID/stage5-reasoning.json"; then hang_capture stage5-reasoning; exit 2; fi
 
 # Stage 6: parallel tool calls (no execution; parse only).
 json '{"model":"'"$MODEL"'","messages":[{"role":"user","content":"What is the weather in Dubai and the time in Tokyo? Use both tools."}],"max_tokens":256,"tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"get_time","parameters":{"type":"object","properties":{"tz":{"type":"string"}},"required":["tz"]}}}],"tool_choice":"auto","stream":false}' stage6-tools
-if ! post stage6-tools 600; then hang_capture stage6-tools; exit 2; fi
+if ! post stage6-tools 600 "$EVID/stage6-tools.json"; then hang_capture stage6-tools; exit 2; fi
 grep -q '"tool_calls"' "$EVID/stage6-tools.json" && echo "stage6-tools: tool_calls present" || echo "stage6-tools: no tool_calls (inspect body)"
 
 # Stage 7: longer prefill (~4K tokens) -- mixed/prefill path exercise, bounded.
@@ -113,7 +113,7 @@ body = {"model": sys.argv[2],
         "max_tokens": 64, "chat_template_kwargs": {"thinking": False}, "stream": False}
 open(sys.argv[1], "w").write(json.dumps(body))
 PY
-if ! post stage7-long 600; then hang_capture stage7-long; exit 2; fi
+if ! post stage7-long 600 "$EVID/stage7-long.json"; then hang_capture stage7-long; exit 2; fi
 
 echo
 echo "ALL SMOKE STAGES PASSED. Evidence: $EVID"
