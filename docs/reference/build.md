@@ -60,10 +60,13 @@ top-level MkDocs navigation: use the [canonical runbook on
 GitHub](https://github.com/AITDEV00/devops-custom-models/blob/main/docs/oicm/runbooks/alain-image-hf-relay-runbook.md)
 for the cross-site link instead.
 
-Some commented-out `podman save` / `rsync` transfer steps reference the remote
-`adeo@10.34.104.99` host for air-gapped transfer. This **optional Kubernetes
-API access** is separate from the HF/MinIO relay's working
-`oiadmin@10.34.104.99` bastion and `~/hfs3-runs` configurations.
+Some commented-out `podman save` / `rsync` transfer steps reference the
+historical `adeo@10.34.104.99` host for air-gapped transfer; that account is
+not the current access path. Current Al Ain access uses `oiadmin@10.34.104.99`
+(also the HF/MinIO relay bastion with `~/hfs3-runs`) and the canonical local
+kubeconfig `~/.kube/alain-oicm.conf`, with an SSH tunnel forwarding local port
+6443 to the Al Ain API. This **optional Kubernetes API access** is separate
+from the HF/MinIO relay.
 
 !!! warning "Credentials"
     `commands.txt` contains registry login credentials. It must remain

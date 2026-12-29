@@ -231,7 +231,7 @@ capture, loader evidence, and Engram population remain acceptance gates.
 ## 3. Immediate safe commands
 
 ```bash
-export KUBECONFIG=~/.kube/oicm-alain.conf
+export KUBECONFIG=~/.kube/alain-oicm.conf
 export DEP=j-07894c12-b352-4ccb-a248-023acc041018
 
 kubectl -n adeo get deployment "$DEP" -o wide

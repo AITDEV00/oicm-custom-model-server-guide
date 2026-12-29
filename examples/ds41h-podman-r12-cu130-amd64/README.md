@@ -410,12 +410,12 @@ cache + working set).
 
 ```bash
 # 1. NVLink pre-flight on the target node (mandatory before the engine starts)
-KUBECONFIG=~/.kube/oicm-alain.conf kubectl -n adeo exec -i deploy/ds41h-r12-example -c main -- \
+KUBECONFIG=~/.kube/alain-oicm.conf kubectl -n adeo exec -i deploy/ds41h-r12-example -c main -- \
   bash /dev/stdin < ds41h-podman-r12-cu130-amd64/nvlink-preflight.sh
 
 # 2. one replica
-KUBECONFIG=~/.kube/oicm-alain.conf kubectl apply -f ds41h-podman-r12-cu130-amd64/deployment-example.yaml
-KUBECONFIG=~/.kube/oicm-alain.conf kubectl -n adeo logs -f deploy/ds41h-r12-example -c main
+KUBECONFIG=~/.kube/alain-oicm.conf kubectl apply -f ds41h-podman-r12-cu130-amd64/deployment-example.yaml
+KUBECONFIG=~/.kube/alain-oicm.conf kubectl -n adeo logs -f deploy/ds41h-r12-example -c main
 ```
 
 `deployment-example.yaml` is the **example**, not the live object. OICM creates
@@ -496,7 +496,7 @@ layers.
 
 Relay prerequisites (all asserted before anything is touched): podman login for
 `registry.adeoaiengine.ecouncil.ae` (or `REG_USER`/`REG_PASS`), the Al Ain
-kubeconfig at `~/.kube/oicm-alain.conf`, the `mc` alias `adeo-oicm-alain`
+kubeconfig at `~/.kube/alain-oicm.conf`, the `mc` alias `adeo-oicm-alain`
 (bucket `oi-deployment-files`), ~55 GB free under `/tmp`, and a reachable
 cluster (`api.adeoaiengine.ecouncil.ae` is a hosts-file entry pointing at
 127.0.0.1 through a bastion tunnel).

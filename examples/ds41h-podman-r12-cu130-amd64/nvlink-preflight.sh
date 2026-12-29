@@ -13,7 +13,7 @@
 #
 # HOW TO RUN (from this workstation, against the live pod):
 #
-#   KUBECONFIG=~/.kube/oicm-alain.conf \
+#   KUBECONFIG=~/.kube/alain-oicm.conf \
 #       kubectl -n adeo exec -i deploy/ds41h-r12-example -c main -- bash /dev/stdin < nvlink-preflight.sh
 #
 #   -i IS REQUIRED. Without it kubectl does not forward stdin, so `bash

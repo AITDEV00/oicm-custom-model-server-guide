@@ -81,7 +81,7 @@ PREPARE_ONLY="${PREPARE_ONLY:-0}"
     die "PREPARE_ONLY must be 0 or 1"
 
 # --- knobs -------------------------------------------------------------------
-KUBECONFIG_FILE="${KUBECONFIG_FILE:-$HOME/.kube/oicm-alain.conf}"
+KUBECONFIG_FILE="${KUBECONFIG_FILE:-$HOME/.kube/alain-oicm.conf}"
 export KUBECONFIG="$KUBECONFIG_FILE"
 
 MC_ALIAS="${MC_ALIAS:-adeo-oicm-alain}"

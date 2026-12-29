@@ -71,7 +71,7 @@ moves only the changed blobs.
 | Requirement | Default |
 |---|---|
 | Registry auth | podman login for `registry.adeoaiengine.ecouncil.ae`, or `REG_USER`/`REG_PASS` |
-| Al Ain kubeconfig | `~/.kube/oicm-alain.conf` (`KUBECONFIG_FILE`) |
+| Al Ain kubeconfig | `~/.kube/alain-oicm.conf` (`KUBECONFIG_FILE`) |
 | `mc` alias | `adeo-oicm-alain` (`MC_ALIAS`), bucket `oi-deployment-files` |
 | Free space under `/tmp` | at least 55 GB |
 | Staging node | `adeo-gpu-02`, ~563 GB free |
@@ -84,7 +84,7 @@ tunnel is not running, the relay fails at the staging-pod step. Confirm before
 starting:
 
 ```bash
-KUBECONFIG=~/.kube/oicm-alain.conf kubectl get nodes
+KUBECONFIG=~/.kube/alain-oicm.conf kubectl get nodes
 ```
 
 **Verification is read-only and takes no hardcoded digests.** The v0.5.23

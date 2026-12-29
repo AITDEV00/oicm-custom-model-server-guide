@@ -59,7 +59,7 @@ REPO="${2:?usage: $0 <local-image-ref> <registry-repo-path> <tag>}"
 TAG="${3:?usage: $0 <local-image-ref> <registry-repo-path> <tag>}"
 
 # --- knobs -------------------------------------------------------------------
-KUBECONFIG_FILE="${KUBECONFIG_FILE:-$HOME/.kube/oicm-alain.conf}"
+KUBECONFIG_FILE="${KUBECONFIG_FILE:-$HOME/.kube/alain-oicm.conf}"
 export KUBECONFIG="$KUBECONFIG_FILE"
 
 MC_ALIAS="${MC_ALIAS:-adeo-oicm-alain}"
