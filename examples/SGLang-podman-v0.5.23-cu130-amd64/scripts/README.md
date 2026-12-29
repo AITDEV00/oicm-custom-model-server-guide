@@ -17,7 +17,7 @@ The relocated helpers retain all evidence and archive paths. Specifically,
 `image-archive/` is a local-only sibling of `scripts/`, never a helper source
 directory. The existing archive's SHA-256, Docker config, and registry manifest
 identity are unchanged by this file organization. The two non-runtime image
-files, `hfs3-alain.yaml` and `img-staging-pod.yaml`, are declarative inputs;
+files, `hfs3-maxjasper-sglang-0.5.23-cu130-amd64.yaml` and `img-staging-pod.yaml`, are declarative inputs;
 these helper paths do not alter the Dockerfile's build contract.
 
 Do not copy credentials into any helper or log. Read more in

@@ -35,7 +35,7 @@ podman save --format=docker-archive -o image-archive/nim-nemotron-transcribe-1.0
 ```bash
 umask 077
 ~/ADEO/litellm/.venv/bin/python3 scripts/upload-public-hf.py
-# prints the final commit: pin it in hfs3-alain.yaml (revision:) BEFORE step 3
+# prints the final commit: pin it in hfs3-maxjasper-nim-nemotron-transcribe-1.0.0-amd64.yaml (revision:) BEFORE step 3
 ```
 
 ## 3. Bastion hfs3 (HF → MinIO)

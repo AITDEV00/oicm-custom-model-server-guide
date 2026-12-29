@@ -33,7 +33,7 @@ INITIATE_PUBLIC_HF_RELAY=I_HAVE_APPROVED_PUBLIC_ARTIFACT_TRANSIT \
 # --format=docker-archive, verifies the known raw SHA/tag/config/layers, then
 # calls the uploader. Do not pre-save SOURCE: that archive lacks the final tag.
 # Only after independent public LFS and resolved-main SHA metadata comparison:
-# edit hfs3-alain.yaml to pin that exact commit before starting bastion work.
+# edit hfs3-maxjasper-sglang-0.5.23-cu130-amd64.yaml to pin that exact commit before starting bastion work.
 ```
 
 Re-running the wrapper against this existing archive intentionally exits
@@ -43,7 +43,7 @@ The initial temporary tar disappeared after an upload did not commit it; that
 alone was not proof the remote commit was absent or that later bytes were a
 verified resume. The eventual upload committed the raw archive and matching
 LFS SHA-256. Initial metadata retained only the original resolved main SHA
-until independent readback refreshed its status. Now [hfs3-alain.yaml](hfs3-alain.yaml)
+until independent readback refreshed its status. Now [hfs3-maxjasper-sglang-0.5.23-cu130-amd64.yaml](hfs3-maxjasper-sglang-0.5.23-cu130-amd64.yaml)
 pins the exact revision, not moving `main`. Public HEAD and `/resolve/main/manifest.sha256`
 readback matched the source; the bastion needs no HF token for this public
 repository. MinIO's private TLS exception does not disable HF TLS.
@@ -75,7 +75,7 @@ access-key aliases exist. Do not prompt for or store remote passwords here.
 The actual journal is `/home/oiadmin/hfs3-runs/sglang-0.5.23.db`, with its tar
 row last observed `completed`, `verified='hash'`.
 
-[hfs3-alain.yaml](hfs3-alain.yaml) contains no credentials and pins the exact
+[hfs3-maxjasper-sglang-0.5.23-cu130-amd64.yaml](hfs3-maxjasper-sglang-0.5.23-cu130-amd64.yaml) contains no credentials and pins the exact
 public HF revision:
 
 The independently fetched MinIO `_READY.json` is 320 bytes:

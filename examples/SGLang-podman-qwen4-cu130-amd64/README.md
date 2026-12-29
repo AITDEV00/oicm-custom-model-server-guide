@@ -12,7 +12,7 @@ make build-sglang-podman-qwen4
 |------|------|
 | `Dockerfile`, `startup.sh`, `arg_normalizer.py` | Runtime image build and OICM non-root serving contract |
 | `HF_RELAY.md` | Transport identity, HF publication and continuation instructions |
-| `hfs3-alain.yaml`, `img-staging-pod.yaml` | Declarative HF -> MinIO -> Harbor transport configuration without credentials |
+| `hfs3-maxjasper-sglang-qwen4-cu130-amd64.yaml`, `img-staging-pod.yaml` | Declarative HF -> MinIO -> Harbor transport configuration without credentials |
 | [scripts/](scripts/) | First-publication, continuation, protected authentication, and read-only verification helpers |
 | `image-archive/` | Local-only raw Docker archive and Hub upload state; **not committed** |
 

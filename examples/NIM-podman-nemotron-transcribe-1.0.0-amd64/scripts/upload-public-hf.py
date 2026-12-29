@@ -130,5 +130,5 @@ api.upload_file(
     commit_message='Describe public Docker runtime image transport relay',
 )
 final_commit = api.repo_info(REPO, repo_type='model').sha
-print(f'Final HF revision (pin this in hfs3-alain.yaml): {final_commit}', flush=True)
+print(f'Final HF revision (pin this in hfs3-maxjasper-nim-nemotron-transcribe-1.0.0-amd64.yaml): {final_commit}', flush=True)
 print('Public URL:', f'https://huggingface.co/{REPO}/resolve/main/{ARCHIVE.name}', flush=True)

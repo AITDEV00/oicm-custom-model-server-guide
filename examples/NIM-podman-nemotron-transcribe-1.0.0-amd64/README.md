@@ -169,7 +169,7 @@ and downstream use comply with those terms before push/deploy.
 This image is delivered via the public-HF → bastion hfs3 → MinIO → containerd →
 Harbor relay (the same proven route as the SGLang variants). See
 [HF_RELAY.md](./HF_RELAY.md) for the exact runbook, and
-[hfs3-alain.yaml](./hfs3-alain.yaml) / [img-staging-pod.yaml](./img-staging-pod.yaml)
+[hfs3-maxjasper-nim-nemotron-transcribe-1.0.0-amd64.yaml](./hfs3-maxjasper-nim-nemotron-transcribe-1.0.0-amd64.yaml) / [img-staging-pod.yaml](./img-staging-pod.yaml)
 for the declarative transport configs. The uploader is
 [scripts/upload-public-hf.py](./scripts/upload-public-hf.py).
 
@@ -191,7 +191,7 @@ NIM-podman-nemotron-transcribe-1.0.0-amd64/
 ├── arg_normalizer.py    # copied verbatim from vLLM-podman-0.27.1-cu129-amd64/
 ├── RESEARCH.md  # source evidence + validation journal
 ├── HF_RELAY.md  # delivery runbook to Al Ain Harbor
-├── hfs3-alain.yaml       # bastion HF->MinIO ingest config (no creds)
+├── hfs3-maxjasper-nim-nemotron-transcribe-1.0.0-amd64.yaml  # bastion HF->MinIO ingest config (no creds)
 ├── img-staging-pod.yaml  # pause-push staging pod for MinIO->containerd
 ├── scripts/
 │   └── upload-public-hf.py  # verified public HF archive publisher

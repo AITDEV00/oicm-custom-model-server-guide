@@ -16,7 +16,7 @@ below -- not from `scripts/`, because configuration and evidence are siblings.
 The archived export lives in the local-only `image-archive/` sibling, never in a
 helper source directory. The existing archive's SHA-256, Docker config, and
 registry manifest identity are unchanged by file organization. The two
-non-runtime image files, `hfs3-alain.yaml` and `img-staging-pod.yaml`, are
+non-runtime image files, `hfs3-maxjasper-sglang-qwen4-cu130-amd64.yaml` and `img-staging-pod.yaml`, are
 declarative inputs; these helper paths do not alter the Dockerfile's build
 contract.
 

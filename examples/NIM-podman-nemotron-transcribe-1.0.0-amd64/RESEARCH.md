@@ -99,7 +99,7 @@ Facts documented there:
   `--max-output-tokens`, `--startup-timeout-seconds`.
 - HF public revision `nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-FP8`
   `2b6209f89bec0da576d69183bfdabb3b6c05ade2` is in
-  `devops-custom-models/downloads/oicm/hfs3-nemotron-3.5-transcribe-30b-a4b-fp8.yaml`;
+  `devops-custom-models/downloads/oicm/hfs3-nvidia-nemotron-3.5-transcribe-30b-a4b-fp8.yaml`;
   that dry run (26 files / 32.3 GiB) is not a NIM materialized workspace.
 - "Reuse Local Models Without Downloads" expects a
   **complete NIM materialized workspace** containing `checkpoint/` and ALL selected

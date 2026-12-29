@@ -12,7 +12,7 @@ make build-sglang-podman-0.5.23-cu130
 |------|------|
 | `Dockerfile`, `startup.sh`, `arg_normalizer.py` | Runtime image build and OICM non-root serving contract |
 | `HF_RELAY.md`, `delivery-evidence.json` | Completed transport evidence and image identities |
-| `hfs3-alain.yaml`, `img-staging-pod.yaml` | Declarative transport configuration without credentials |
+| `hfs3-maxjasper-sglang-0.5.23-cu130-amd64.yaml`, `img-staging-pod.yaml` | Declarative transport configuration without credentials |
 | [scripts/](scripts/) | First-publication, continuation, protected authentication, and read-only verification helpers |
 | `image-archive/` | Local-only raw archive, Hub cache/state, one-off upload log and wait helper; reused in place, **not committed** |
 
@@ -35,7 +35,7 @@ bastion handoff. No MinIO secret is written to its YAML. Install the existing
 tested `huggingface-hub` package where the local Python needs it; no virtualenv
 activation changes code behavior. After the uploader succeeds, compare public
 LFS size/SHA and record the resolved main commit, then pin that exact commit
-in `hfs3-alain.yaml` before starting bastion ingest.
+in `hfs3-maxjasper-sglang-0.5.23-cu130-amd64.yaml` before starting bastion ingest.
 
 MinIO creates no Harbor publication by itself. For only the authorized
 incomplete remaining node-Harbor leg use `scripts/complete_harbor.py --retry-push`
